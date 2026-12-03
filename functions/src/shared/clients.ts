@@ -1,3 +1,4 @@
+import { getApps } from 'firebase-admin/app';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { Resend } from 'resend';
 import Stripe from 'stripe';
@@ -220,6 +221,22 @@ function recordFromUnknown(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+}
+
+export function stripeLivePaymentsRequired(): boolean {
+  if (process.env.FUNCTIONS_EMULATOR === 'true') return false;
+  const config = process.env.FIREBASE_CONFIG?.trim();
+  let configuredProject: string | undefined;
+  if (config?.startsWith('{')) {
+    configuredProject = JSON.parse(config).projectId;
+  }
+  const projects = [process.env.GCLOUD_PROJECT, process.env.GOOGLE_CLOUD_PROJECT, process.env.GCP_PROJECT,
+    configuredProject, getApps().find((app) => app.name === '[DEFAULT]')?.options.projectId].filter(Boolean);
+  if (projects.includes('kandilo-2f7a9')) return true;
+  if (!projects.length && (process.env.K_SERVICE || process.env.FUNCTION_TARGET || process.env.FUNCTION_NAME)) {
+    throw new Error('Unable to verify the deployed Firebase project for payments.');
+  }
+  return false;
 }
 
 export function getStripe(): ReturnType<typeof StripeClass> {
@@ -642,6 +659,9 @@ export function getStripe(): ReturnType<typeof StripeClass> {
               'checkout.session.expired',
               'checkout.session.async_payment_failed',
               'charge.refunded',
+              'charge.dispute.created',
+              'charge.dispute.closed',
+              'refund.failed',
             ],
           }],
           has_more: false,
@@ -659,6 +679,9 @@ export function getStripe(): ReturnType<typeof StripeClass> {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? '';
   if (!secretKey) throw new Error('STRIPE_SECRET_KEY is not configured.');
   if (stripeSecretKeyMode(secretKey) === 'unknown') throw new Error('STRIPE_SECRET_KEY has invalid format.');
+  if (stripeLivePaymentsRequired() && stripeSecretKeyMode(secretKey) !== 'live') {
+    throw new Error('Production payments require a live Stripe key.');
+  }
   return new StripeClass(secretKey, { apiVersion: STRIPE_API_VERSION });
 }
 

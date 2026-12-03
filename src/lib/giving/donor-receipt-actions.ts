@@ -6,6 +6,7 @@ import type {
 import {
   givingHasCorrectablePartialRefundMetadata,
   givingHasPartialRefundSignal,
+  reversedAmountCents,
 } from './refund-metadata';
 import { normalizedTaxReceiptCurrency } from './receipt-currency';
 import { assignedTaxReceiptNumber, hasAssignedTaxReceiptNumber } from './receipt-number';
@@ -37,6 +38,7 @@ interface DonorReceiptActionContext {
   activeChurchId: string | null;
   activeChurchTaxReceiptReady: boolean;
   activeChurchTaxReceiptUnsupported?: boolean;
+  receiptPaymentHeld?: (receipt: FirestoreTaxReceiptRecord) => boolean;
 }
 
 export interface DonorGivingReceiptActionAvailability {
@@ -108,6 +110,7 @@ interface DonorAnnualReceiptCandidateAmounts {
   candidateAmountCents?: number;
   candidateEligibleAmountCents?: number;
   taxReceiptIssuanceUnsupported?: boolean;
+  paymentReviewRequired?: boolean;
 }
 
 function receiptIssuanceReadyForChurch(
@@ -187,7 +190,7 @@ function eligibleAmountCentsAfterRefund(record: FirestoreGivingRecord): number {
   if (!givingHasCorrectablePartialRefundMetadata(record)) {
     return amountCents;
   }
-  return Math.max(amountCents - record.stripeAmountRefundedCents, 0);
+  return Math.max(amountCents - reversedAmountCents(record), 0);
 }
 
 function receiptMatchesCurrentPartialRefundCorrection(
@@ -310,6 +313,7 @@ export function donorTaxReceiptActionAvailability(
   receipt: FirestoreTaxReceiptRecord,
   context: DonorReceiptActionContext
 ): DonorTaxReceiptActionAvailability {
+  const paymentHeld = context.receiptPaymentHeld?.(receipt) === true;
   const needsReview = donorTaxReceiptNeedsReview(receipt);
   const unsupportedJurisdiction =
     receiptIssuanceUnsupportedForChurch(receipt.churchId, context)
@@ -317,7 +321,8 @@ export function donorTaxReceiptActionAvailability(
   const invalidCurrency = !normalizedTaxReceiptCurrency(receipt.currency);
   const missingAssignedReceiptNumber = !hasAssignedTaxReceiptNumber(receipt.receiptNumber);
   const actionBlocked =
-    unsupportedJurisdiction
+    paymentHeld
+    || unsupportedJurisdiction
     || invalidCurrency
     || missingAssignedReceiptNumber
     || receipt.status === 'voided'
@@ -330,14 +335,16 @@ export function donorTaxReceiptActionAvailability(
     needsReview,
     actionBlocked,
     canSendReceipt:
-      Boolean(receipt.givingId)
+      !paymentHeld
+      && Boolean(receipt.givingId)
       && receipt.status !== 'voided'
       && !unsupportedJurisdiction
       && !invalidCurrency
       && !missingAssignedReceiptNumber
       && !needsReview,
     canSendCorrectedReceipt:
-      Boolean(receipt.givingId)
+      !paymentHeld
+      && Boolean(receipt.givingId)
       && receipt.status !== 'voided'
       && !unsupportedJurisdiction
       && !invalidCurrency
@@ -505,7 +512,7 @@ export function donorAnnualReceiptActionAvailability(
   const receiptReissueAvailable = Boolean(
     !unsupportedJurisdiction
     && receiptVoided
-    && receiptRecord?.voidReason === FULL_REFUND_VOID_REASON
+    && (receiptRecord?.voidReason === FULL_REFUND_VOID_REASON || receiptRecord?.voidReason === 'stripe_payment_reconciled')
     && candidateHasEligibleGiving
     && !candidateNeedsReview
     && !candidateHasMixedCurrency
@@ -558,12 +565,14 @@ export function donorAnnualReceiptActionAvailability(
     receiptSettled,
     receiptNeedsReview,
     canSendCorrectedAnnualReceipt:
-      (receiptNeedsReview || receiptIssuanceGapRetryable)
+      !amounts.paymentReviewRequired
+      && (receiptNeedsReview || receiptIssuanceGapRetryable)
       && !receiptVoided
       && activeChurchTaxReceiptReady
       && canIssuePartialRefundCorrection,
     canSendAnnualReceipt:
-      !unsupportedJurisdiction
+      !amounts.paymentReviewRequired
+      && !unsupportedJurisdiction
       && !invalidCurrency
       && !candidateHasMixedCurrency
       && (!candidateHasPartialRefund || partialRefundCorrectionSettled)

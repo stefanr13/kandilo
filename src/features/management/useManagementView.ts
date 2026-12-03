@@ -114,6 +114,7 @@ export function useManagementView({
   const copy = getExtraCopy(language).management;
   const eventCopy = copy.eventSheet;
   const receiptDeliveryErrorMessages: ReceiptDeliveryErrorMessages = {
+    paymentReviewRequired: getExtraCopy(language).giving.paymentReviewRequired,
     fallback: copy.receipts.sendError,
     emailNotConfigured: copy.receipts.emailNotConfigured,
     emailInvalidConfiguration: copy.receipts.emailInvalidConfiguration,
@@ -670,13 +671,13 @@ export function useManagementView({
     setNotificationError('');
     setNotificationNotice('');
     try {
-      await sendPushNotification({
+      const result = await sendPushNotification({
         churchId,
         title: values.title,
         body: values.body,
         targetRoles: values.targetRoles,
       });
-      setNotificationNotice(copy.notifications.sent);
+      setNotificationNotice(copy.notifications.pushResult(result.pushDelivery));
     } catch (error) {
       console.error('Failed to send notification:', error);
       setNotificationError(copy.notifications.sendError);

@@ -71,6 +71,9 @@ const auth = getAuth(app);
 
 async function run() {
   const user = await auth.getUser(uid);
+  if (user.disabled || !user.emailVerified) {
+    throw new Error('An enabled account with a verified email is required for this role.');
+  }
   console.log(`Found user: ${user.email} (${user.uid})`);
 
   const existing = user.customClaims ?? {};

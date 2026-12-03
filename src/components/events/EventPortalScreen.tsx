@@ -14,6 +14,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { useEventPortal, type EventPortalData } from '../../hooks/useEventPortal';
+import { pollWhileVisible } from '../../lib/eventPlatform/visiblePolling';
 import { getEventFoodOrder, submitEventFoodOrder, type CustomerFoodOrder } from '../../lib/api/eventPlatform';
 import { completeFoodOrderRequest, foodOrderRequest, lastFoodOrderRequest, restoreFoodOrderRequest } from '../../lib/eventPlatform/foodOrderSession';
 import type {
@@ -254,16 +255,14 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
   useEffect(() => {
     if (preview || !hasPortal || !receiptRequestId) return;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
         const { order } = await getEventFoodOrder(slug, receiptRequestId);
         if (!stopped && order) confirmOrder(receiptRequestId, order);
       } catch (error) { console.warn('Order status is temporarily unavailable:', error); }
-      finally { if (!stopped) timer = setTimeout(refresh, 15_000); }
     };
-    void refresh();
-    return () => { stopped = true; clearTimeout(timer); };
+    const stopPolling = pollWhileVisible(refresh, 15_000);
+    return () => { stopped = true; stopPolling(); };
   }, [slug, hasPortal, receiptRequestId, confirmOrder, preview]);
   const selectedScheduleItem =
     scheduleItems.find((item) => item.id === selectedScheduleId)

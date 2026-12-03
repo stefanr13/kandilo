@@ -1,6 +1,7 @@
 /**
  * One-time bootstrap: creates the Firebase Auth account for the given email,
- * sets up the Firestore user profile, and promotes them to Priest in the given church.
+ * then grants the priest role only after the account owner verifies their email.
+ * For a new account, sign in and verify the address, then rerun this script.
  *
  * Usage: KANDILO_BOOTSTRAP_PASSWORD='...' node scripts/bootstrap-admin.js <email> <displayName> <churchId> --confirm-project kandilo-2f7a9
  */
@@ -80,69 +81,40 @@ async function run() {
   }
   const church = churchDoc.data();
 
-  // 2. Create or fetch the Firebase Auth user
-  let uid;
+  let user;
   try {
-    const existing = await auth.getUserByEmail(email);
-    uid = existing.uid;
-    console.log(`User already exists with UID: ${uid}`);
-  } catch {
-    const created = await auth.createUser({ email, password, displayName });
-    uid = created.uid;
-    console.log(`Created Auth user with UID: ${uid}`);
+    user = await auth.getUserByEmail(email);
+  } catch (error) {
+    if (error.code !== 'auth/user-not-found') throw error;
+    user = await auth.createUser({ email, password, displayName });
+  }
+  if (user.disabled || !user.emailVerified) {
+    throw new Error('Priest access requires an enabled account with a verified email. Sign in, verify the address, and rerun this command.');
   }
 
+  const uid = user.uid;
   const now = FieldValue.serverTimestamp();
-
-  // 3. Atomic fan-out write: user profile + both membership paths
-  const batch = db.batch();
-
-  // users/{uid}
-  batch.set(
-    db.collection('users').doc(uid),
-    {
-      uid,
-      email,
-      displayName,
-      photoURL: null,
-      preferredLanguage: 'English',
-      phone: '',
-      ministries: [],
-      description: '',
-      showInDirectory: false,
-      fcmTokens: [],
-      createdAt: now,
-    },
-    { merge: true }
-  );
-
-  const membershipData = {
-    userId: uid,
-    churchId,
-    role: 'priest',
-    status: 'active',
-    joinedAt: now,
-    invitedBy: null,
-  };
-
-  // churches/{churchId}/members/{uid}
-  batch.set(
-    db.collection('churches').doc(churchId).collection('members').doc(uid),
-    { ...membershipData, displayName, email, photoURL: null }
-  );
-
-  // users/{uid}/churchMemberships/{churchId}
-  batch.set(
-    db.collection('users').doc(uid).collection('churchMemberships').doc(churchId),
-    {
-      ...membershipData,
-      churchName: church.name,
-      imageURL: church.imageURL ?? '',
-      location: church.location ?? '',
+  const profileRef = db.collection('users').doc(uid);
+  const memberRef = churchDoc.ref.collection('members').doc(uid);
+  const membershipRef = profileRef.collection('churchMemberships').doc(churchId);
+  await db.runTransaction(async (tx) => {
+    const [profile, member, membership] = await tx.getAll(profileRef, memberRef, membershipRef);
+    if (!profile.exists) {
+      tx.create(profileRef, {
+        email: user.email, displayName, photoURL: user.photoURL ?? null, preferredLanguage: 'English',
+        phone: '', ministries: [], description: '', showInDirectory: false, fcmTokens: [], createdAt: now,
+      });
     }
-  );
-
-  await batch.commit();
+    const roleFields = { userId: uid, churchId, role: 'priest', status: 'active' };
+    tx.set(memberRef, {
+      ...roleFields, displayName, email: user.email, photoURL: user.photoURL ?? null,
+      joinedAt: member.get('joinedAt') ?? now,
+    }, { merge: true });
+    tx.set(membershipRef, {
+      ...roleFields, churchName: church.name, imageURL: church.imageURL ?? '', location: church.location ?? '',
+      churchActive: church.isActive === true, joinedAt: membership.get('joinedAt') ?? now,
+    }, { merge: true });
+  });
 
   console.log('');
   console.log(`✓ Auth account ready     : ${email}`);

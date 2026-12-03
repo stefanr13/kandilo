@@ -2,6 +2,7 @@ import { assertCanadianAnnualReceiptDoesNotDuplicateGifts, loadCanadianReceiptSi
 import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import type { CreateEmailResponse } from 'resend';
 import { getResend, resendConfigurationErrorCode } from '../../shared/clients';
 import { db } from '../../shared/firebase';
 import { SCHEDULE_REGION } from '../../shared/regions';
@@ -17,13 +18,11 @@ import {
   ANNUAL_RECEIPT_GIVING_CHANGED_REVIEW_CODE,
   ANNUAL_RECEIPT_MIXED_CURRENCY_REVIEW_CODE,
   ANNUAL_TAX_RECEIPT_WARNING,
-  ANONYMOUS_DONOR_LABEL,
   CHURCH_TAX_RECEIPTS_NOT_ENABLED_CODE,
   CORRECTED_TAX_RECEIPT_NOTE,
   DEFAULT_TAX_GOODS_SERVICES_STATEMENT,
   PREVIOUSLY_RECEIPTED_ACK_REQUIRED_CODE,
   RECEIPT_CLAIM_TIMEOUT_MS,
-  RECEIPT_MANAGER_GIVING_SAFE_VERSION,
   SCHEDULED_ANNUAL_CHURCH_PAGE_SIZE,
   SCHEDULED_ANNUAL_CHURCH_SCAN_LIMIT,
   SCHEDULED_ANNUAL_DONOR_LIMIT_PER_CHURCH,
@@ -76,6 +75,7 @@ import {
   annualReceiptSummaryPrivacyOverridesFromCoveredGivingRecords,
   annualReceiptSummaryPrivacyOverridesFromGivingRecords,
   annualTaxReceiptDocId,
+  annualFinancialDigest,
   annualReceiptYear,
   assertActiveChurchForTaxReceiptIssuance,
   assertAnnualGivingSingleCurrency,
@@ -88,7 +88,6 @@ import {
   datePartsForReceipt,
   formatCurrency,
   givingIdentityUpdateForReceipt,
-  givingIsExplicitlyNonAnonymous,
   givingIsSafeForTargetedReceiptManagerAction,
   isFullyRefundedGiving,
   isPartiallyRefundedGiving,
@@ -165,7 +164,7 @@ export async function issueTaxReceiptForGiving(
       throw new HttpsError('failed-precondition', 'Donation metadata is incomplete.');
     }
 
-    const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(safeTaxReceiptDocId(givingRef.id));
+    const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(safeTaxReceiptDocId(giving.financialReceiptRevision || givingRef.id));
     if (isFullyRefundedGiving(giving)) {
       const existingReceiptSnap = await tx.get(receiptRef);
       if (existingReceiptSnap.exists) {
@@ -192,6 +191,9 @@ export async function issueTaxReceiptForGiving(
         'failed-precondition',
         'This donation has been fully refunded and cannot receive a tax receipt.'
       );
+    }
+    if (giving.status === 'payment_review_required') {
+      throw new HttpsError('failed-precondition', 'The donation is under payment review.', { errorCode: 'payment_review_required' });
     }
     if (giving.status !== 'completed') {
       throw new HttpsError('failed-precondition', 'A tax receipt can only be issued for completed donations.');
@@ -447,6 +449,9 @@ export async function issueCorrectedTaxReceiptForGiving(
     }
 
     const giving = givingSnap.data() ?? {};
+    if (giving.status === 'payment_review_required') {
+      throw new HttpsError('failed-precondition', 'The donation is under payment review.', { errorCode: 'payment_review_required' });
+    }
     if (giving.status !== 'completed') {
       throw new HttpsError('failed-precondition', 'Corrected tax receipts can only be issued for completed donations.');
     }
@@ -466,7 +471,7 @@ export async function issueCorrectedTaxReceiptForGiving(
 
     const correctedReceiptRef = db
       .collection(TAX_RECEIPTS_COLLECTION)
-      .doc(correctedTaxReceiptDocId(givingRef.id, amounts.refundedAmountCents));
+      .doc(correctedTaxReceiptDocId(giving.financialReceiptRevision || givingRef.id, amounts.refundedAmountCents));
     const correctedReceiptSnap = await tx.get(correctedReceiptRef);
     if (correctedReceiptSnap.exists) {
       const existing = correctedReceiptSnap.data() ?? {};
@@ -689,7 +694,8 @@ function receiptSingleGivingId(receipt: Record<string, unknown>): string {
 
 async function receiptCoveredGivingRefundDetails(
   receipt: Record<string, unknown>,
-  tx?: FirebaseFirestore.Transaction
+  tx?: FirebaseFirestore.Transaction,
+  includePaymentReview = false
 ): Promise<ReceiptCoveredGivingRefundDetails> {
   const givingIds = receiptCoveredGivingIds(receipt);
   const givingDocs: ReceiptCoveredGivingRefundDetails['givingDocs'] = [];
@@ -703,6 +709,9 @@ async function receiptCoveredGivingRefundDetails(
     const givingRef = db.collection('giving').doc(givingId);
     const givingSnap = tx ? await tx.get(givingRef) : await givingRef.get();
     const giving = givingSnap.data() ?? {};
+    if (giving.status === 'payment_review_required' && !includePaymentReview) {
+      throw new HttpsError('failed-precondition', 'A covered donation is under payment review.', { errorCode: 'payment_review_required' });
+    }
     givingDocs.push({
       id: givingId,
       ref: givingRef,
@@ -711,7 +720,6 @@ async function receiptCoveredGivingRefundDetails(
     });
     if (isFullyRefundedGiving(giving)) {
       state = 'full';
-      break;
     }
     sawPartialRefund = sawPartialRefund || isPartiallyRefundedGiving(giving);
   }
@@ -903,7 +911,7 @@ export async function loadAnnualPartialRefundDonorIdsForChurch(
         churchId,
         entry.userId,
         year,
-        amounts.correctionDigestInput
+        await annualFinancialDigest(churchId, entry.userId, year, amounts.correctionDigestInput)
       );
       correctedReceiptIdByDonorId.set(entry.userId, receiptId);
       correctedReceiptRefs.push(db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId));
@@ -1191,6 +1199,9 @@ async function assertSingleReceiptMatchesCurrentGivingForAction(
   }
 
   const giving = givingSnap.data() ?? {};
+  if (giving.status === 'payment_review_required') {
+    throw new HttpsError('failed-precondition', 'The donation is under payment review.', { errorCode: 'payment_review_required' });
+  }
   const partialAmounts = partialRefundAmounts(giving);
   const matchesCurrentGiving = partialAmounts
     ? isValidPartialRefundCorrectionReceipt(receipt, givingId, giving, partialAmounts)
@@ -1365,7 +1376,7 @@ export async function issueCorrectedAnnualTaxReceiptForDonor(
     }
     const correctedReceiptRef = db
       .collection(TAX_RECEIPTS_COLLECTION)
-      .doc(correctedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput));
+      .doc(correctedAnnualTaxReceiptDocId(churchId, userId, year, await annualFinancialDigest(churchId, userId, year, amounts.correctionDigestInput, tx)));
     const correctedReceiptSnap = await tx.get(correctedReceiptRef);
     const priorAnnualReceiptSnaps = await annualTaxReceiptSnapsForGivingIdsInTransaction(tx, amounts.givingIds);
     if (originalReceiptSnap.exists) {
@@ -1592,7 +1603,7 @@ async function existingCorrectedAnnualTaxReceiptForCurrentState(
 
   const correctedReceiptRef = db
     .collection(TAX_RECEIPTS_COLLECTION)
-    .doc(correctedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput));
+    .doc(correctedAnnualTaxReceiptDocId(churchId, userId, year, await annualFinancialDigest(churchId, userId, year, amounts.correctionDigestInput)));
   const correctedReceiptSnap = await correctedReceiptRef.get();
   if (!correctedReceiptSnap.exists) {
     return null;
@@ -1721,7 +1732,7 @@ async function existingReissuedAnnualTaxReceiptForCurrentState(
 
   const reissuedReceiptRef = db
     .collection(TAX_RECEIPTS_COLLECTION)
-    .doc(reissuedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput));
+    .doc(reissuedAnnualTaxReceiptDocId(churchId, userId, year, await annualFinancialDigest(churchId, userId, year, amounts.correctionDigestInput)));
   const reissuedReceiptSnap = await reissuedReceiptRef.get();
   if (!reissuedReceiptSnap.exists) {
     return null;
@@ -1934,7 +1945,7 @@ export async function issueAnnualTaxReceiptForDonor(
     const targetReceiptRef = reissueForFullRefund
       ? db
         .collection(TAX_RECEIPTS_COLLECTION)
-        .doc(reissuedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput))
+        .doc(reissuedAnnualTaxReceiptDocId(churchId, userId, year, await annualFinancialDigest(churchId, userId, year, amounts.correctionDigestInput, tx)))
       : receiptRef;
     if (reissueForFullRefund) {
       const existingReissueSnap = await tx.get(targetReceiptRef);
@@ -2431,55 +2442,76 @@ export const prepareYearEndAnnualTaxReceipts = onSchedule(
 
 async function recordTaxReceiptEmailFailure(
   receiptRef: FirebaseFirestore.DocumentReference,
-  receiptId: string,
   receipt: Record<string, unknown>,
   actorUid: string,
   errorCode: string
 ): Promise<void> {
-  const now = FieldValue.serverTimestamp();
-  const wasAlreadySent = taxReceiptAlreadyEmailed(receipt);
-  const failureStatus = wasAlreadySent ? 'sent' : 'error';
-  await receiptRef.update({
-    status: failureStatus,
-    emailSendingAt: FieldValue.delete(),
-    emailSendAttemptId: FieldValue.delete(),
-    emailError: errorCode,
-    emailFailedAt: now,
-    updatedAt: now,
-  }).catch(() => undefined);
-  await upsertAnnualReceiptSummary(receiptId, receipt, {
-    status: failureStatus,
-    emailError: errorCode,
-    emailFailedAt: FieldValue.serverTimestamp(),
-  }).catch(() => undefined);
+  await finalizeTaxReceiptEmail(receiptRef, receipt, actorUid, { errorCode });
+}
 
-  const givingId = optionalTrimmedString(receipt.givingId, 128);
-  if (givingId) {
-    const givingUpdate: Record<string, unknown> = {
-      taxReceiptStatus: failureStatus,
-      taxReceiptEmailError: errorCode,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (failureStatus === 'error') {
-      givingUpdate.taxReceiptError = errorCode;
-    } else {
-      givingUpdate.taxReceiptError = FieldValue.delete();
+// A refund and an email delivery may finish in either order. The receipt claim,
+// its public mirror, and the audit entry must all describe the same commit.
+export async function finalizeTaxReceiptEmail(
+  receiptRef: FirebaseFirestore.DocumentReference,
+  claimed: Record<string, unknown>,
+  actorUid: string,
+  outcome: { errorCode?: string; verifiedEmail?: string; providerResult?: 'accepted' | 'rejected' }
+): Promise<boolean> {
+  const attempt = taxReceiptEmailSendAttemptId(claimed.emailSendAttemptId);
+  if (!attempt) return false;
+  if (outcome.providerResult) {
+    // Store provider acknowledgement independently of the current receipt.
+    // A late response may refer to an already voided receipt or a replaced claim.
+    const evidenceRef = receiptRef.collection('emailDeliveryAttempts').doc(attempt);
+    try {
+      await evidenceRef.create({ result: outcome.providerResult, recordedAt: FieldValue.serverTimestamp() });
+    } catch (error) {
+      if ((error as { code?: number }).code !== 6) throw error; // Firestore ALREADY_EXISTS on replay.
     }
-    await db.collection('giving').doc(givingId).update(givingUpdate).catch(() => undefined);
   }
-
-  await logTaxReceiptEvent({
-    action: 'email_failed',
-    actorUid,
-    receiptId,
-    receipt,
-    errorCode,
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(receiptRef);
+    const receipt = snap.data();
+    if (!receipt || receipt.emailSendAttemptId !== attempt
+      || receipt.status === 'voided' || receipt.correctionRequired || receipt.correctionReason) return false;
+    const refund = await receiptCoveredGivingRefundDetails(receipt, tx, true);
+    if (refund.givingDocs.some((gift) => gift.data.status === 'payment_review_required')) {
+      tx.update(receiptRef, { emailSendingAt: FieldValue.delete(), emailSendAttemptId: FieldValue.delete() });
+      return false;
+    }
+    const now = FieldValue.serverTimestamp();
+    if (applyReceiptCoveredGivingRefundStateInTransaction(tx, receiptRef, snap, receipt, refund, now) !== 'none') return false;
+    const failed = Boolean(outcome.errorCode);
+    const status = failed && !taxReceiptAlreadyEmailed(receipt) ? 'error' : 'sent';
+    const result = {
+      status,
+      emailError: outcome.errorCode || FieldValue.delete(),
+      emailFailedAt: failed ? now : FieldValue.delete(),
+      ...(!failed ? { emailSentAt: now } : {}),
+      updatedAt: now,
+    };
+    tx.update(receiptRef, { ...result, emailSendingAt: FieldValue.delete(), emailSendAttemptId: FieldValue.delete(),
+      ...(outcome.verifiedEmail ? { donorEmail: outcome.verifiedEmail } : {}) });
+    const privacy = receipt.donorAnonymous === true ? annualReceiptSummaryDonorOnlyPrivacyOverrides()
+      : annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(receipt, refund.givingDocs);
+    const summary = annualReceiptSummaryFromReceipt(receiptRef.id, receipt, { ...result, ...privacy });
+    if (summary) tx.set(db.collection(TAX_RECEIPT_SUMMARIES_COLLECTION).doc(receiptRef.id), summary, { merge: true });
+    const giving = refund.givingDocs.find((gift) => gift.id === receipt.givingId);
+    if (giving?.snap.exists && (!giving.data.taxReceiptId || giving.data.taxReceiptId === receiptRef.id)) {
+      const donorLabel = publicDonorLabelCandidate(giving.data.donorName) || publicDonorLabelCandidate(receipt.donorLabel) || 'Parishioner';
+      tx.update(giving.ref, { taxReceiptStatus: status, taxReceiptEmailError: result.emailError,
+        taxReceiptError: status === 'error' ? outcome.errorCode : FieldValue.delete(), updatedAt: now,
+        ...(!failed ? { taxReceiptSentAt: now, ...givingIdentityUpdateForReceipt(giving.data, donorLabel) } : {}) });
+    }
+    const event = taxReceiptEventData({ action: failed ? 'email_failed' : 'email_sent', actorUid,
+      receiptId: receiptRef.id, receipt, errorCode: outcome.errorCode });
+    if (event) tx.create(db.collection(TAX_RECEIPT_EVENTS_COLLECTION).doc(), event);
+    return true;
   });
 }
 
 async function assertAnnualReceiptCurrentForEmailDelivery(
   receiptRef: FirebaseFirestore.DocumentReference,
-  receiptId: string,
   receipt: Record<string, unknown>,
   actorUid: string
 ): Promise<void> {
@@ -2491,7 +2523,6 @@ async function assertAnnualReceiptCurrentForEmailDelivery(
     console.error('Tax receipt annual giving-set verification failed:', sanitizedErrorContext(error));
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       errorCode
@@ -2505,7 +2536,6 @@ async function assertAnnualReceiptCurrentForEmailDelivery(
 
 async function assertSingleReceiptCurrentForEmailDelivery(
   receiptRef: FirebaseFirestore.DocumentReference,
-  receiptId: string,
   receipt: Record<string, unknown>,
   actorUid: string
 ): Promise<void> {
@@ -2517,7 +2547,6 @@ async function assertSingleReceiptCurrentForEmailDelivery(
     console.error('Tax receipt single-donation verification failed:', sanitizedErrorContext(error));
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       errorCode
@@ -2803,13 +2832,12 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
 
   const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId);
   const receipt = await claimTaxReceiptEmailSend(receiptRef);
-  await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
-  await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
+  await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
+  await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
   let receiptUserId = '';
   let storedDonorEmail = '';
   let authDonorEmail = '';
   let donorEmail = '';
-  let givingId = '';
   let preparationFailureRecorded = false;
   let taxReceiptDeliveryDetails: TaxReceiptPdfInput;
   let emailMessage: ReturnType<typeof renderTaxReceiptEmail>;
@@ -2820,13 +2848,11 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     authDonorEmail =
       receiptUserId ? (await getPrimaryVerifiedEmailsForUids([receiptUserId]))[0] ?? '' : '';
     donorEmail = authDonorEmail || storedDonorEmail;
-    givingId = optionalTrimmedString(receipt.givingId, 128);
     const amountCents = typeof receipt.amountCents === 'number' ? receipt.amountCents : 0;
 
     if (!donorEmail || amountCents <= 0) {
       await recordTaxReceiptEmailFailure(
         receiptRef,
-        receiptId,
         receipt,
         actorUid,
         TAX_RECEIPT_MISSING_EMAIL_OR_AMOUNT_CODE
@@ -2843,7 +2869,6 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     if (unsupportedJurisdiction) {
       await recordTaxReceiptEmailFailure(
         receiptRef,
-        receiptId,
         receipt,
         actorUid,
         TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE
@@ -2860,7 +2885,6 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     } catch (error) {
       await recordTaxReceiptEmailFailure(
         receiptRef,
-        receiptId,
         receipt,
         actorUid,
         TAX_RECEIPT_MISSING_RECEIPT_NUMBER_CODE
@@ -2880,7 +2904,6 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     console.error('Tax receipt email preparation failed:', sanitizedErrorContext(error));
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       errorCode
@@ -2902,7 +2925,6 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     console.error('Tax receipt PDF retention verification failed:', sanitizedErrorContext(error));
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       TAX_RECEIPT_PDF_RETENTION_FAILED_CODE
@@ -2924,7 +2946,6 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
       const errorCode = safeHttpsErrorDetailCode(error) || 'tax_receipt_pdf_failed';
       await recordTaxReceiptEmailFailure(
         receiptRef,
-        receiptId,
         receipt,
         actorUid,
         errorCode
@@ -2937,15 +2958,14 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
       );
     }
     pdfAttachment = renderedAttachment;
-    await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
-    await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
+    await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
+    await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
     try {
       pdfAttachment = (await retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt, renderedAttachment)).attachment;
     } catch (error) {
       console.error('Tax receipt PDF retention failed:', sanitizedErrorContext(error));
       await recordTaxReceiptEmailFailure(
         receiptRef,
-        receiptId,
         receipt,
         actorUid,
         TAX_RECEIPT_PDF_RETENTION_FAILED_CODE
@@ -2962,13 +2982,12 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     throw new HttpsError('internal', 'Tax receipt PDF could not be prepared.');
   }
 
-  await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
-  await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
+  await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
+  await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);
   const emailSendAttemptId = taxReceiptEmailSendAttemptId(receipt.emailSendAttemptId);
   if (!emailSendAttemptId) {
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       'tax_receipt_send_failed'
@@ -2981,9 +3000,10 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
   }
   const idempotencyKey = taxReceiptEmailIdempotencyKey(receiptId, emailSendAttemptId);
 
+  let response: CreateEmailResponse;
   try {
     const resend = getResend();
-    const response = await resend.emails.send({
+    response = await resend.emails.send({
       from: 'Kandilo <giving@kandilo.org>',
       to: donorEmail,
       subject: emailMessage.subject,
@@ -2991,32 +3011,11 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
       text: emailMessage.text,
       attachments: [pdfAttachment],
     }, { idempotencyKey });
-    if (response.error) {
-      console.error('Tax receipt email provider rejected request.', {
-        errorName: response.error.name ?? 'ResendError',
-      });
-      await recordTaxReceiptEmailFailure(
-        receiptRef,
-        receiptId,
-        receipt,
-        actorUid,
-        'tax_receipt_provider_rejected'
-      );
-      throw new HttpsError(
-        'internal',
-        'Tax receipt email could not be sent.',
-        { errorCode: 'tax_receipt_provider_rejected' }
-      );
-    }
   } catch (error) {
-    if (error instanceof HttpsError) {
-      throw error;
-    }
     console.error('Tax receipt email send failed:', sanitizedErrorContext(error));
     const errorCode = resendConfigurationErrorCode(error) ?? 'tax_receipt_send_failed';
     await recordTaxReceiptEmailFailure(
       receiptRef,
-      receiptId,
       receipt,
       actorUid,
       errorCode
@@ -3028,60 +3027,20 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     );
   }
 
-  const update: Record<string, unknown> = {
-    status: 'sent',
-    emailSendingAt: FieldValue.delete(),
-    emailSendAttemptId: FieldValue.delete(),
-    emailSentAt: FieldValue.serverTimestamp(),
-    emailError: FieldValue.delete(),
-    emailFailedAt: FieldValue.delete(),
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-  if (authDonorEmail && authDonorEmail !== storedDonorEmail) {
-    update.donorEmail = authDonorEmail;
+  if (response.error || !response.data?.id) {
+    // The SDK also returns application_error for network failures. That case
+    // does not establish whether the provider accepted or rejected the email.
+    const rejected = Boolean(response.error && response.error.name !== 'application_error');
+    const errorCode = rejected ? 'tax_receipt_provider_rejected' : 'tax_receipt_send_failed';
+    await finalizeTaxReceiptEmail(receiptRef, receipt, actorUid, {
+      errorCode, providerResult: rejected ? 'rejected' : undefined,
+    });
+    throw new HttpsError('internal', 'Tax receipt email could not be sent.', { errorCode });
   }
-  await receiptRef.update(update);
-  await upsertAnnualReceiptSummary(receiptRef.id, receipt, {
-    status: 'sent',
-    emailSentAt: FieldValue.serverTimestamp(),
-    emailError: FieldValue.delete(),
-    emailFailedAt: FieldValue.delete(),
-  });
-  if (givingId) {
-    const givingRef = db.collection('giving').doc(givingId);
-    const givingSnap = await givingRef.get().catch(() => null);
-    const givingIsChurchVisible = givingSnap ? givingIsExplicitlyNonAnonymous(givingSnap.data() ?? {}) : false;
-    const givingUpdate: Record<string, unknown> = {
-      taxReceiptStatus: 'sent',
-      taxReceiptSentAt: FieldValue.serverTimestamp(),
-      taxReceiptError: FieldValue.delete(),
-      taxReceiptEmailError: FieldValue.delete(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (givingIsChurchVisible) {
-      givingUpdate.donorName =
-        publicDonorLabelCandidate(givingSnap?.data()?.donorName)
-        || publicDonorLabelCandidate(receipt.donorLabel)
-        || 'Parishioner';
-      givingUpdate.donorEmail = '';
-      givingUpdate.donorNamePublicSafe = true;
-      givingUpdate.churchReceiptVisible = true;
-      givingUpdate.receiptManagerGivingSafeVersion = RECEIPT_MANAGER_GIVING_SAFE_VERSION;
-    } else {
-      givingUpdate.donorName = ANONYMOUS_DONOR_LABEL;
-      givingUpdate.donorEmail = '';
-      givingUpdate.donorNamePublicSafe = false;
-      givingUpdate.churchReceiptVisible = false;
-      givingUpdate.receiptManagerGivingSafeVersion = 0;
-    }
-    await givingRef.update(givingUpdate).catch(() => undefined);
+
+  if (!(await finalizeTaxReceiptEmail(receiptRef, receipt, actorUid, { verifiedEmail: authDonorEmail, providerResult: 'accepted' }))) {
+    throw new HttpsError('aborted', 'The receipt changed during delivery. Review its current status.');
   }
-  await logTaxReceiptEvent({
-    action: 'email_sent',
-    actorUid,
-    receiptId,
-    receipt,
-  });
 }
 
 export async function loadReceiptForPdfDownload(
@@ -3214,7 +3173,7 @@ function markTaxReceiptReviewRequiredInTransaction(
   return true;
 }
 
-function voidTaxReceiptInTransaction(
+export function voidTaxReceiptInTransaction(
   tx: FirebaseFirestore.Transaction,
   receiptRef: FirebaseFirestore.DocumentReference,
   receiptSnap: FirebaseFirestore.DocumentSnapshot,

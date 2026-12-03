@@ -942,6 +942,18 @@ if (indexesJson) {
   const indexes = indexesJson.indexes ?? [];
   requiredFirestoreIndexes = [
     {
+      label: 'invitation expiration',
+      collectionGroup: 'invitations',
+      fields: [{ fieldPath: 'status', order: 'ASCENDING' }, { fieldPath: 'expiresAt', order: 'ASCENDING' }],
+    },
+    ...['amount', 'stripeAmountRefundedCents', 'stripeDisputeLostCents'].flatMap((amountField) =>
+      [['churchId', 'status'], ['churchId', 'status', 'currency']].map((filters) => ({
+        label: `parish donation totals on ${[...filters, amountField].join(', ')}`,
+        collectionGroup: 'giving',
+        fields: [...filters, amountField].map((fieldPath) => ({ fieldPath, order: 'ASCENDING' })),
+      }))
+    ),
+    {
       label: 'church giving history',
       collectionGroup: 'giving',
       fields: [
@@ -1410,6 +1422,9 @@ record(
     "'checkout.session.expired'",
     "'checkout.session.async_payment_failed'",
     "'charge.refunded'",
+    "'charge.dispute.created'",
+    "'charge.dispute.closed'",
+    "'refund.failed'",
     "endpoint?.livemode === true",
     "endpoint?.status === 'enabled'",
     'endpoint.api_version === expectedApiVersion',
@@ -2360,7 +2375,7 @@ const taxReceiptIssuanceStateSource = sourceSlice(
 record(
   includesEvery(authProfileBootstrapSource, [
     'export async function bootstrapUserProfileDocument',
-    'await userRef.create({',
+    'await userRef.create(initialUserProfile(user))',
     "taxReceiptLegalName: '',",
     'taxReceiptAddress: {',
     'function isAlreadyExistsError',
@@ -3269,6 +3284,15 @@ const legacyGivingCreatedSource = givingSource.slice(
   givingSource.indexOf('export const onGivingCreated'),
   givingSource.indexOf('export const onGivingCompleted')
 );
+record(
+  includesEvery(givingSource, ['stripeLivePaymentsRequired() && (stripeEvent.livemode !== true',
+    'await handleStripePaymentReview(stripeEvent, stripe)', 'await reconcileReviewedTickets(tx, current, amounts)',
+    'await reconcileReviewedDonation(tx, current, charge, amounts, eventId)'])
+  && includesEvery(clientsSource, ['Production payments require a live Stripe key.', 'Unable to verify the deployed Firebase project'])
+  && ['charge.dispute.created', 'charge.dispute.closed', 'refund.failed'].every((type) => superAdminSource.includes(type))
+  && Boolean(rootPackage.scripts['reconcile:stripe-payment']),
+  'Production mode and payment holds cover disputes and failed refunds with an operator resolution command'
+);
 const taxReceiptEmailSource = givingSource.slice(
   givingSource.indexOf('async function sendTaxReceiptEmail'),
   givingSource.indexOf('function markTaxReceiptReviewRequiredInTransaction')
@@ -3447,7 +3471,7 @@ record(
     ".where('type', 'in', ['checkout.session.completed', 'checkout.session.async_payment_succeeded'])",
     ".where('status', '==', 'processed')",
     ".where('livemode', '==', true)",
-    ".where('status', 'in', ['validation_failed', 'missing_giving', 'unpaid_session'])",
+    ".where('status', 'in', ['validation_failed', 'missing_giving', 'unpaid_session', 'payment_review_required'])",
     'const [snap, liveSnap, checkoutSnap, liveCheckoutSnap, liveIssueSnap] = await Promise.all',
     'const liveDocs = liveSnap.docs.map',
     'const liveProcessedCheckoutCompletedEvents = liveCheckoutSnap.docs.map',
@@ -4524,14 +4548,14 @@ record(
   && taxReceiptBatchSourceTestSource.includes('blocks stored annual receipt resends and delivery when the current donor-year giving set changed')
   && taxReceiptBatchSourceTestSource.includes('validates stored single-donation receipts before re-emailing them')
 	  && taxReceiptBatchSourceTestSource.includes('isValidExistingSingleTaxReceiptForGiving(existing, givingRef.id, giving)')
-	  && taxReceiptBatchSourceTestSource.includes('assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid)')
+	  && taxReceiptBatchSourceTestSource.includes('assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid)')
   && taxReceiptBatchSourceTestSource.includes('assertSingleReceiptCurrentForPdfDownload(receipt)')
 	  && taxReceiptBatchSourceTestSource.includes('function assertTaxReceiptPdfRenderableReceipt(')
 	  && taxReceiptBatchSourceTestSource.includes('Annual tax receipt contribution detail is missing.')
   && taxReceiptBatchSourceTestSource.includes('taxReceiptDeliveryDetails = taxReceiptPdfInputFromReceipt(receiptId, receipt);')
   && taxReceiptBatchSourceTestSource.includes('renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined)')
   && taxReceiptBatchSourceTestSource.includes("resendSource.indexOf('const coveredRefundDetails = await receiptCoveredGivingRefundDetails(existing);')")
-  && taxReceiptBatchSourceTestSource.includes('await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);')
+  && taxReceiptBatchSourceTestSource.includes('await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);')
   && taxReceiptBatchSourceTestSource.includes('secondEmailGuard).toBeGreaterThan(firstEmailGuard)')
   && taxReceiptBatchSourceTestSource.includes("secondEmailGuard)\n      .toBeLessThan(emailSource.indexOf('await retainTaxReceiptPdfAttachment('))")
   && taxReceiptBatchSourceTestSource.includes('lastDownloadGuard).toBeGreaterThan(secondDownloadGuard)')
@@ -4795,13 +4819,13 @@ record(
     "giving/reserved-anonymous-label-annual",
     "expect(annualReceiptSnap.data()?.donorLabel).not.toBe('Anonymous donor');",
   ])
-  && taxReceiptEmailSource.includes("givingUpdate.donorEmail = '';")
-  && taxReceiptEmailSource.includes('givingUpdate.donorNamePublicSafe = true')
-  && taxReceiptEmailSource.includes('givingUpdate.donorNamePublicSafe = false')
-  && taxReceiptEmailSource.includes('givingUpdate.churchReceiptVisible = true')
-  && taxReceiptEmailSource.includes('givingUpdate.churchReceiptVisible = false')
-  && taxReceiptEmailSource.includes('givingUpdate.receiptManagerGivingSafeVersion = RECEIPT_MANAGER_GIVING_SAFE_VERSION')
-  && taxReceiptEmailSource.includes('givingUpdate.receiptManagerGivingSafeVersion = 0')
+  && taxReceiptEmailSource.includes('await finalizeTaxReceiptEmail(')
+  && includesEvery(givingSource, [
+    'receipt.emailSendAttemptId !== attempt', 'givingIdentityUpdateForReceipt(giving.data, donorLabel)',
+    "donorEmail: ''", 'donorNamePublicSafe: true', 'donorNamePublicSafe: false',
+    'churchReceiptVisible: true', 'churchReceiptVisible: false',
+    'receiptManagerGivingSafeVersion: RECEIPT_MANAGER_GIVING_SAFE_VERSION', 'receiptManagerGivingSafeVersion: 0',
+  ])
   && includesEvery(emailStandardSource, [
     'receiptManagerGivingSafeVersion=1',
     'current giving safe version',
@@ -5720,7 +5744,7 @@ console.log('- For directly distributed APKs signed with the local keystore, run
 console.log(`- Activate the Stripe account and complete corporate/bank/tax details in the Stripe Dashboard.`);
 console.log('- Run STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-account-live to verify live Stripe account charge/payout/business-detail readiness without storing the key in repo env files.');
 console.log(`- Run npm run configure:stripe-webhook to print the exact live Stripe webhook setup plan, then create a live endpoint at ${stripeWebhookUrl} with API version ${expectedStripeApiVersion}.`);
-console.log('- Subscribe that endpoint only to checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.expired, checkout.session.async_payment_failed, and charge.refunded.');
+console.log('- Subscribe that endpoint only to checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.expired, checkout.session.async_payment_failed, charge.refunded, charge.dispute.created, charge.dispute.closed, and refund.failed.');
 console.log('- Run STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-webhook-live to verify the live Stripe endpoint status/API version/exact event allowlist without storing the key in repo env files.');
 console.log('- Run npm run configure:receipt-secrets to set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and RESEND_API_KEY through the project-confirmed Firebase Secret Manager helper.');
 console.log('- Run RESEND_API_KEY=re_... npm run check:resend-live to verify the live Resend key can see exactly one verified kandilo.org sending domain without storing the key in repo env files.');

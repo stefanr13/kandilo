@@ -279,6 +279,10 @@ service cloud.firestore {
         && a.sectionOrder.hasAll(['tickets', 'schedule', 'foodDrink', 'campaigns', 'info']));
     }
 
+    function eventAppearanceSectionVisible(portal, setting) {
+      return portal.get('appearance', null) == null || portal.appearance.get(setting, true) == true;
+    }
+
     function validPublicEventPortal(data, eventId) {
       // Every required field is accessed below; a missing field fails closed.
       return data.keys().hasOnly([
@@ -321,6 +325,7 @@ service cloud.firestore {
         && validString(data.churchId, 128)
         && validString(data.title, 180)
         && validString(data.description, 5000)
+        && eventAppearanceSectionVisible(data, 'showVenue')
         && validString(data.venueName, 180)
         && validString(data.venueAddress, 300)
         && validOptionalUrl(data.heroImageURL)
@@ -672,8 +677,8 @@ service cloud.firestore {
     }
 
     function validUserProfileUpdate() {
-      return request.resource.data.email == resource.data.email
-        && request.resource.data.createdAt == resource.data.createdAt
+      return request.resource.data.email == resource.data.get('email', request.auth.token.email)
+        && request.resource.data.createdAt == resource.data.get('createdAt', request.time)
         && validString(request.resource.data.displayName, 120)
         && validOptionalUrl(request.resource.data.photoURL)
         && validString(request.resource.data.preferredLanguage, 40)
@@ -684,9 +689,11 @@ service cloud.firestore {
         && validOptionalBool(request.resource.data.showInDirectory)
         && validTaxReceiptProfileFields(request.resource.data)
         && validOptionalFcmTokens(request.resource.data.fcmTokens)
-        && (request.resource.data.fcmTokens == resource.data.fcmTokens
+        && (request.resource.data.fcmTokens == resource.data.get('fcmTokens', [])
           || request.resource.data.fcmTokens == [])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email',
+          'createdAt',
           'displayName',
           'photoURL',
           'preferredLanguage',
@@ -756,7 +763,6 @@ service cloud.firestore {
           'phone',
           'ministry',
           'description',
-          'showInDirectory',
         ]);
     }
 
@@ -786,12 +792,14 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/events/$(eventId)).data.churchId == churchId;
     }
 
-    function eventPortalPublished(eventId) {
+    function eventPortalPublished(eventId, section) {
       // Child records validate their own public field allowlists. Revalidating
       // the entire parent presentation schema here exceeds the rules budget.
-      return exists(/databases/$(database)/documents/eventPortals/$(eventId))
-        && get(/databases/$(database)/documents/eventPortals/$(eventId)).data.status == 'published'
-        && isActiveChurch(get(/databases/$(database)/documents/eventPortals/$(eventId)).data.churchId);
+      let portal = get(/databases/$(database)/documents/eventPortals/$(eventId)).data;
+      return portal.status == 'published' && portal.slug == eventId && isActiveChurch(portal.churchId)
+        && (section == 'announcements'
+          || (section == 'schedule' && eventAppearanceSectionVisible(portal, 'showSchedule'))
+          || (section != 'schedule' && portal.get(section, false) == true));
     }
 
     function eventPortalChurchId(eventId) {
@@ -1096,7 +1104,7 @@ service cloud.firestore {
     }
 
     match /eventTicketTiers/{tierId} {
-      allow read: if (validPublicEventTicketTier(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventTicketTier(resource.data) && eventPortalPublished(resource.data.eventId, 'ticketsEnabled'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       allow create, update: if false;
@@ -1104,7 +1112,7 @@ service cloud.firestore {
     }
 
     match /eventPerformers/{performerId} {
-      allow read: if (validPublicEventPerformer(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventPerformer(resource.data) && eventPortalPublished(resource.data.eventId, 'schedule'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       allow create, update: if false;
@@ -1112,7 +1120,7 @@ service cloud.firestore {
     }
 
     match /eventScheduleItems/{scheduleItemId} {
-      allow read: if (validPublicEventScheduleItem(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventScheduleItem(resource.data) && eventPortalPublished(resource.data.eventId, 'schedule'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       allow create, update: if false;
@@ -1120,7 +1128,7 @@ service cloud.firestore {
     }
 
     match /eventMenuItems/{menuItemId} {
-      allow read: if (validPublicEventMenuItem(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventMenuItem(resource.data) && eventPortalPublished(resource.data.eventId, 'foodDrinkEnabled'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       allow create, update: if false;
@@ -1128,7 +1136,7 @@ service cloud.firestore {
     }
 
     match /eventCampaigns/{campaignId} {
-      allow read: if (validPublicEventCampaign(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventCampaign(resource.data) && eventPortalPublished(resource.data.eventId, 'campaignsEnabled'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       allow create, update: if false;
@@ -1136,7 +1144,7 @@ service cloud.firestore {
     }
 
     match /eventAnnouncements/{announcementId} {
-      allow read: if (validPublicEventAnnouncement(resource.data) && eventPortalPublished(resource.data.eventId))
+      allow read: if (validPublicEventAnnouncement(resource.data) && eventPortalPublished(resource.data.eventId, 'announcements'))
         || isSuperAdmin()
         || (isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId)));
       // Announcement delivery is backend-only so email/push/audit fields cannot be forged by clients.

@@ -9,7 +9,7 @@ import { normalizeEventAppearance } from '../shared/eventAppearance';
 // Public responses are explicit projections. Never return complete Admin SDK
 // documents: legacy rows may contain staff notes or delivery/customer metadata.
 const PORTAL_FIELDS = ['organizationId', 'organizationType', 'churchId', 'title', 'slug', 'status',
-  'startsAt', 'endsAt', 'venueName', 'venueAddress', 'heroImageURL', 'description', 'modules',
+  'startsAt', 'endsAt', 'heroImageURL', 'description', 'modules',
   'focusEnabled', 'focusStartsAt', 'focusEndsAt', 'ticketsEnabled', 'gateScanningEnabled',
   'reEntryEnabled', 'foodDrinkEnabled', 'foodOrderingEnabled', 'campaignsEnabled'];
 const SECTIONS = {
@@ -33,6 +33,12 @@ function publicRecord(doc: FirebaseFirestore.DocumentSnapshot, fields: readonly 
   return result;
 }
 
+function publicPortal(doc: FirebaseFirestore.DocumentSnapshot) {
+  const appearance = normalizeEventAppearance(doc.get('appearance'));
+  const fields = appearance.showVenue ? [...PORTAL_FIELDS, 'venueName', 'venueAddress'] : PORTAL_FIELDS;
+  return { ...publicRecord(doc, fields), appearance };
+}
+
 function eventId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(value)) {
     throw new HttpsError('invalid-argument', 'Event link is not valid.');
@@ -52,7 +58,15 @@ export const getPublicEventContent = onCall(appCheckCallableOptions, async (requ
     const church = await tx.get(db.collection('churches').doc(data.churchId));
     if (church.data()?.isActive !== true) return { portal: null };
 
-    const sections = await Promise.all(Object.entries(SECTIONS).map(async ([name, section]) => {
+    const projected = publicPortal(portal);
+    const enabled: Record<keyof typeof SECTIONS, boolean> = {
+      ticketTiers: data.ticketsEnabled === true, menuItems: data.foodDrinkEnabled === true,
+      campaigns: data.campaignsEnabled === true, scheduleItems: projected.appearance.showSchedule,
+      performers: projected.appearance.showSchedule, announcements: true,
+    };
+    const sections = await Promise.all((Object.keys(SECTIONS) as Array<keyof typeof SECTIONS>).map(async (name) => {
+      if (!enabled[name]) return [name, []] as const;
+      const section = SECTIONS[name];
       let query = db.collection(section.collection).where('eventId', '==', id)
         .where(section.flag, '==', section.value);
       if (name === 'announcements') {
@@ -64,7 +78,7 @@ export const getPublicEventContent = onCall(appCheckCallableOptions, async (requ
         ...(name === 'campaigns' ? { currency: donationCurrencyForChurch(church.data()!).toUpperCase() } : {}),
       }))] as const;
     }));
-    return { portal: { ...publicRecord(portal, PORTAL_FIELDS), appearance: normalizeEventAppearance(data.appearance) }, ...Object.fromEntries(sections) };
+    return { portal: projected, ...Object.fromEntries(sections) };
   });
 });
 
@@ -89,5 +103,5 @@ export const getFeaturedEventPortals = onCall(appCheckCallableOptions, async (re
     const end = data.focusEndsAt ?? data.endsAt;
     return data.slug === doc.id && start instanceof Timestamp && end instanceof Timestamp
       && start.toMillis() <= now && end.toMillis() >= now;
-  }).map((doc) => ({ ...publicRecord(doc, PORTAL_FIELDS), appearance: normalizeEventAppearance(doc.data().appearance) })) };
+  }).map(publicPortal) };
 });

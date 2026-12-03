@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
+import { handleStripePaymentReview } from './payment-review';
 import { handleEventTicketStripeEvent } from '../eventTickets';
 import { checkoutGivingId, persistGivingCheckoutSession, reserveGivingCheckout } from './checkout-attempt';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
-import { getResend, getStripe, resendConfigurationErrorCode, stripeWebhookSecretLooksValid } from '../../shared/clients';
+import { getResend, getStripe, resendConfigurationErrorCode, stripeLivePaymentsRequired, stripeWebhookSecretLooksValid } from '../../shared/clients';
 import { db } from '../../shared/firebase';
 import { FIRESTORE_REGION } from '../../shared/regions';
 import { assertFreshAppCheck, assertActiveChurch, assertActiveChurchRole, assertVerifiedNonAnonymousUser, checkRateLimit, getPrimaryEmailsForUids, replayProtectedCallableOptions } from '../../shared/security';
@@ -450,7 +451,11 @@ export const stripeWebhook = onRequest(
     }
 
     try {
-      if (await handleEventTicketStripeEvent(stripeEvent)) {
+      if (stripeLivePaymentsRequired() && (stripeEvent.livemode !== true || stripeEvent.data?.object?.livemode === false)) {
+        res.status(400).send('Production requires a live Stripe event.');
+        return;
+      }
+      if (await handleStripePaymentReview(stripeEvent, stripe) || await handleEventTicketStripeEvent(stripeEvent)) {
         res.json({ received: true });
         return;
       }
@@ -691,8 +696,9 @@ export const stripeWebhook = onRequest(
               (typeof paymentMetadata.stripePaymentIntentId === 'string'
                 && paymentMetadata.stripePaymentIntentId === paymentIntentId)
               || giving.stripePaymentIntentId === paymentIntentId;
+            const storedIntent = paymentMetadata.stripePaymentIntentId || giving.stripePaymentIntentId;
             const chargeMatches =
-              (paymentIntentMatches || metadataMatches)
+              (storedIntent ? paymentIntentMatches : metadataMatches)
               && chargeAmountCents === expectedAmountCents
               && chargeCurrency === expectedCurrency;
 
@@ -706,6 +712,16 @@ export const stripeWebhook = onRequest(
                 status: 'validation_failed',
                 processedAt: FieldValue.serverTimestamp(),
               });
+              return;
+            }
+
+            if (giving.status === 'payment_review_required') {
+              // The hold may have opened after the initial lookup. Advance the
+              // version so an in-flight operator resolution rechecks Stripe.
+              tx.update(givingRef, { updatedAt: FieldValue.serverTimestamp() });
+              tx.set(eventRef, { type: stripeEvent.type, livemode, givingId: givingRef.id,
+                stripeChargeId: charge.id, stripePaymentIntentId: paymentIntentId,
+                status: 'payment_review_required', processedAt: FieldValue.serverTimestamp() });
               return;
             }
 
@@ -1419,10 +1435,17 @@ async function processCompletedGivingTaxReceiptFollowUp(
     return;
   }
 
+  async function updateReceiptStatus(update: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData>) {
+    await db.runTransaction(async (tx) => {
+      const current = (await tx.get(givingRef)).data();
+      if (current && completedGivingNeedsTaxReceiptFollowUp(current)) tx.update(givingRef, update);
+    });
+  }
+
   const status = optionalTrimmedString(giving.taxReceiptStatus, 20);
   const churchId = optionalTrimmedString(giving.churchId, 128);
   if (!churchId) {
-    await givingRef.update({
+    await updateReceiptStatus({
       taxReceiptStatus: 'error',
       taxReceiptError: 'tax_receipt_missing_church',
       updatedAt: FieldValue.serverTimestamp(),
@@ -1434,7 +1457,7 @@ async function processCompletedGivingTaxReceiptFollowUp(
     const churchDoc = await db.collection('churches').doc(churchId).get();
     const church = churchDoc.data() ?? {};
     if (churchDoc.exists && church.isActive !== true && !status) {
-      await givingRef.update({
+      await updateReceiptStatus({
         taxReceiptStatus: 'not_configured',
         taxReceiptError: CHURCH_INACTIVE_CODE,
         taxReceiptEmailError: FieldValue.delete(),
@@ -1447,7 +1470,7 @@ async function processCompletedGivingTaxReceiptFollowUp(
     if (taxSettings?.autoIssue) {
       const taxReceipt = await issueTaxReceiptForGiving(givingRef, 'system');
       if (taxReceipt.emailSent === true) {
-        await givingRef.update({
+        await updateReceiptStatus({
           taxReceiptStatus: 'sent',
           taxReceiptError: FieldValue.delete(),
           taxReceiptEmailError: FieldValue.delete(),
@@ -1457,14 +1480,14 @@ async function processCompletedGivingTaxReceiptFollowUp(
       }
       await sendTaxReceiptEmail(taxReceipt.receiptId, 'system');
     } else if (taxSettings && !status) {
-      await givingRef.update({
+      await updateReceiptStatus({
         taxReceiptStatus: 'ready',
         taxReceiptError: FieldValue.delete(),
         taxReceiptEmailError: FieldValue.delete(),
         updatedAt: FieldValue.serverTimestamp(),
       });
     } else if (!taxSettings && !status) {
-      await givingRef.update({
+      await updateReceiptStatus({
         taxReceiptStatus: 'not_configured',
         taxReceiptError: CHURCH_TAX_RECEIPTS_NOT_ENABLED_CODE,
         updatedAt: FieldValue.serverTimestamp(),

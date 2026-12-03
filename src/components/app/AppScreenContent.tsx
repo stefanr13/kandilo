@@ -141,6 +141,7 @@ export default function AppScreenContent({
     case 'profile':
       return withLazyScreenFallback(
         <ProfileScreen
+          key={currentUser?.uid}
           onBack={() => onScreenChange('home')}
           language={language}
           onLanguageChange={onLanguageChange}

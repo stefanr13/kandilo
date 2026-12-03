@@ -11,6 +11,9 @@ const requiredWebhookEvents = [
   'checkout.session.expired',
   'checkout.session.async_payment_failed',
   'charge.refunded',
+  'charge.dispute.created',
+  'charge.dispute.closed',
+  'refund.failed',
 ];
 const stripeWebhookEndpointListUrl = 'https://api.stripe.com/v1/webhook_endpoints';
 const usage = `Usage:

@@ -616,22 +616,24 @@ async function getQuerySum(query: FirebaseFirestore.Query, field: string): Promi
 async function getDonationStats(query: FirebaseFirestore.Query) {
   // Separate sums include legacy gifts that have no refund field. Combining
   // both fields in one Firestore aggregate would omit those gifts.
-  const [gross, refundedCents, totalCount, ...groups] = await Promise.all([
+  const [gross, refundedCents, lostDisputeCents, totalCount, ...groups] = await Promise.all([
     getQuerySum(query, 'amount'),
     getQuerySum(query, 'stripeAmountRefundedCents'),
+    getQuerySum(query, 'stripeDisputeLostCents'),
     getQueryCount(query),
     ...['USD', 'CAD'].map(async (currency) => {
       const group = query.where('currency', 'in', [currency, currency.toLowerCase()]);
-      const [grossSnap, groupRefundedCents] = await Promise.all([
+      const [grossSnap, groupRefundedCents, groupDisputeCents] = await Promise.all([
         group.aggregate({ amount: AggregateField.sum('amount'), count: AggregateField.count() }).get(),
         getQuerySum(group, 'stripeAmountRefundedCents'),
+        getQuerySum(group, 'stripeDisputeLostCents'),
       ]);
       const { amount, count } = grossSnap.data();
-      return { currency, amount: (Math.round(amount * 100) - groupRefundedCents) / 100, count };
+      return { currency, amount: (Math.round(amount * 100) - groupRefundedCents - groupDisputeCents) / 100, count };
     }),
   ]);
   return {
-    donationTotal: (Math.round(gross * 100) - refundedCents) / 100,
+    donationTotal: (Math.round(gross * 100) - refundedCents - lostDisputeCents) / 100,
     donationTotals: groups.filter((group) => group.count > 0).map(({ currency, amount }) => ({ currency, amount })),
     unclassifiedDonationCount: Math.max(0, totalCount - groups.reduce((sum, group) => sum + group.count, 0)),
   };
@@ -983,6 +985,9 @@ const REQUIRED_STRIPE_WEBHOOK_EVENTS = [
   'checkout.session.expired',
   'checkout.session.async_payment_failed',
   'charge.refunded',
+  'charge.dispute.created',
+  'charge.dispute.closed',
+  'refund.failed',
 ];
 
 function enabledWebhookEvents(value: unknown): string[] {
@@ -1113,7 +1118,7 @@ async function stripeWebhookActivitySummary(nowMillis: number): Promise<Record<s
       .get(),
     db
       .collection('stripeWebhookEvents')
-      .where('status', 'in', ['validation_failed', 'missing_giving', 'unpaid_session'])
+      .where('status', 'in', ['validation_failed', 'missing_giving', 'unpaid_session', 'payment_review_required'])
       .where('livemode', '==', true)
       .orderBy('processedAt', 'desc')
       .limit(50)
@@ -2620,6 +2625,9 @@ export const assignChurchMembershipAsSuperAdmin = onCall({ ...replayProtectedCal
   }
   if (targetUser.disabled) {
     throw new HttpsError('failed-precondition', 'Cannot assign a disabled user.');
+  }
+  if (!targetUser.emailVerified) {
+    throw new HttpsError('failed-precondition', 'The recipient must verify their email before a parish membership can be assigned.');
   }
 
   const church = churchDoc.data()!;

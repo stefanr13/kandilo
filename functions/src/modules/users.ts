@@ -16,13 +16,14 @@ export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRI
     .collection('churchMemberships')
     .get();
 
-  const [sentInvitesSnap, receivedInvitesSnap, tokenOwners, memberDocs, customerOrders, ticketPurchases] = await Promise.all([
+  const [sentInvitesSnap, receivedInvitesSnap, tokenOwners, memberDocs, customerOrders, ticketPurchases, attendance] = await Promise.all([
     db.collection('invitations').where('invitedBy', '==', uid).get(),
     email ? db.collection('invitations').where('inviteeEmail', '==', email).get() : null,
     db.collection('pushTokenOwners').where('userId', '==', uid).get(),
     db.collectionGroup('members').where('userId', '==', uid).get(),
     db.collection('eventOrderPrivate').where('requestUserId', '==', uid).get(),
     db.collection('eventTicketPurchases').where('userId', '==', uid).get(),
+    db.collection('eventCheckIns').where('userId', '==', uid).get(),
   ]);
 
   const BATCH_LIMIT = 490;
@@ -52,7 +53,7 @@ export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRI
   opCount++;
 
   const extraDeletes = new Map<string, FirebaseFirestore.DocumentReference>();
-  for (const doc of [...sentInvitesSnap.docs, ...(receivedInvitesSnap?.docs ?? []), ...memberDocs.docs]) {
+  for (const doc of [...sentInvitesSnap.docs, ...(receivedInvitesSnap?.docs ?? []), ...memberDocs.docs, ...attendance.docs]) {
     extraDeletes.set(doc.ref.path, doc.ref);
   }
   for (const ref of extraDeletes.values()) {

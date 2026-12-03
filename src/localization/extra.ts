@@ -62,6 +62,7 @@ export interface ExtraCopy {
     membershipInviteOnly: string;
     loadingChurches: string;
     unableLoadChurches: string;
+    unableLoadProfile: string;
     noPublicChurches: string;
     memberOfAllChurches: string;
     invitationRequired: string;
@@ -108,6 +109,7 @@ export interface ExtraCopy {
     confirmMissing: string;
     confirming: string;
     stripeFailed: string;
+    paymentReviewRequired: string;
     stillConfirming: string;
     canceled: string;
     signInRequired: string;
@@ -349,6 +351,7 @@ export interface ExtraCopy {
       placeholderBody: string;
       send: string;
       sent: string;
+      pushResult: (delivery?: { sent: number; failed: number } | null) => string;
       sendError: string;
       validationError: string;
       audienceError: string;
@@ -605,6 +608,7 @@ const ENGLISH: ExtraCopy = {
     membershipInviteOnly: 'Join any listed church as a parish member. Priests and admins can still assign elevated roles.',
     loadingChurches: 'Loading churches...',
     unableLoadChurches: 'Unable to load churches right now.',
+    unableLoadProfile: 'Your profile could not be loaded.',
     noPublicChurches: 'No public churches are listed right now.',
     memberOfAllChurches: "You're a member of all available churches.",
     invitationRequired: 'Open Membership',
@@ -650,6 +654,7 @@ const ENGLISH: ExtraCopy = {
     restoreFailed: 'Failed to restore pending giving state:',
     confirmMissing: 'We could not confirm this donation. Please contact your parish office if payment was taken.',
     confirming: 'Confirming your donation with Stripe...',
+    paymentReviewRequired: 'Payment under review. Receipts are paused until the review is complete.',
     stripeFailed: 'Stripe did not complete this donation. Please review and try again.',
     stillConfirming: 'Your donation is still being confirmed. A receipt will be emailed after confirmation.',
     canceled: 'Checkout was canceled. You can review your donation and try again.',
@@ -710,7 +715,7 @@ const ENGLISH: ExtraCopy = {
     resendCorrectedAnnualTaxReceipt: 'Resend corrected annual tax receipt',
     viewTaxReceipt: 'View tax receipt',
     downloadTaxReceipt: 'Download PDF',
-    printTaxReceipt: 'Print tax receipt',
+    printTaxReceipt: 'Open PDF to print',
     closeReceipt: 'Close receipt',
     taxReceiptLoadError: 'Unable to load this tax receipt right now.',
     taxReceiptDownloadError: 'Unable to download this tax receipt right now.',
@@ -888,6 +893,11 @@ const ENGLISH: ExtraCopy = {
       placeholderBody: 'Confession begins at 5:30 PM before Vespers.',
       send: 'Send Notification',
       sent: 'Notification sent.',
+      pushResult: (delivery) => {
+        if (!delivery) return 'Push delivery could not be confirmed.';
+        if (!delivery.sent && !delivery.failed) return 'No registered devices.';
+        return `Push accepted for ${delivery.sent} device(s), ${delivery.failed} failed.`;
+      },
       sendError: 'Unable to send this notification right now.',
       validationError: 'Title and message are required.',
       audienceError: 'Select at least one audience.',
@@ -1146,6 +1156,7 @@ const SR_LAT: ExtraCopy = {
     membershipInviteOnly: 'Pridružite se bilo kojoj navedenoj crkvi kao parohijski član. Sveštenici i administratori mogu dodeliti više uloge.',
     loadingChurches: 'Učitavanje crkava...',
     unableLoadChurches: 'Trenutno nije moguće učitati crkve.',
+    unableLoadProfile: 'Trenutno nije moguće učitati profil.',
     noPublicChurches: 'Trenutno nema javno navedenih crkava.',
     memberOfAllChurches: 'Član ste svih dostupnih crkava.',
     invitationRequired: 'Otvoreno članstvo',
@@ -1177,6 +1188,7 @@ const SR_LAT: ExtraCopy = {
     ...ENGLISH.giving,
     confirmMissing: 'Ne možemo potvrditi ovu donaciju. Kontaktirajte parohijsku kancelariju ako je uplata skinuta.',
     confirming: 'Potvrđujemo donaciju preko Stripe-a...',
+    paymentReviewRequired: 'Uplata je na proveri. Potvrde će biti dostupne kada se provera završi.',
     stripeFailed: 'Stripe nije završio donaciju. Proverite i pokušajte ponovo.',
     stillConfirming: 'Donacija se još potvrđuje. Potvrda će stići emailom nakon potvrde.',
     canceled: 'Plaćanje je otkazano. Možete proveriti donaciju i pokušati ponovo.',

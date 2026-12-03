@@ -518,11 +518,14 @@ export async function getDocumentSnapshotsById(
   return snapsById;
 }
 
+export function reversedGivingCents(giving: FirebaseFirestore.DocumentData): number {
+  return (typeof giving.stripeAmountRefundedCents === 'number' ? giving.stripeAmountRefundedCents : 0)
+    + (typeof giving.stripeDisputeLostCents === 'number' ? giving.stripeDisputeLostCents : 0);
+}
+
 export function isPartiallyRefundedGiving(giving: FirebaseFirestore.DocumentData): boolean {
   const refundStatus = optionalTrimmedString(giving.stripeRefundStatus, 40);
-  const refundedCents = typeof giving.stripeAmountRefundedCents === 'number'
-    ? giving.stripeAmountRefundedCents
-    : 0;
+  const refundedCents = reversedGivingCents(giving);
   return giving.status === 'completed' && (refundStatus === 'partially_refunded' || refundedCents > 0);
 }
 
@@ -536,9 +539,7 @@ function givingAmountCentsOrZero(giving: FirebaseFirestore.DocumentData): number
 
 export function isFullyRefundedGiving(giving: FirebaseFirestore.DocumentData): boolean {
   const refundStatus = optionalTrimmedString(giving.stripeRefundStatus, 40);
-  const refundedCents = typeof giving.stripeAmountRefundedCents === 'number'
-    ? giving.stripeAmountRefundedCents
-    : 0;
+  const refundedCents = reversedGivingCents(giving);
   const amountCents = givingAmountCentsOrZero(giving);
   return giving.status === 'refunded'
     || refundStatus === 'refunded'
@@ -634,6 +635,19 @@ export function annualTaxReceiptDocId(churchId: string, userId: string, year: nu
   return `annual_${digest}`;
 }
 
+export function annualFinancialRevisionRef(churchId: string, userId: string, year: number) {
+  return db.collection('taxReceiptYearRevisions').doc(annualTaxReceiptDocId(churchId, userId, year));
+}
+
+// The remaining gifts can match an earlier, since-voided annual receipt exactly.
+// Bind replacements to the latest financial correction for the entire donor-year.
+export async function annualFinancialDigest(churchId: string, userId: string, year: number,
+  digest: string, tx?: FirebaseFirestore.Transaction): Promise<string> {
+  const ref = annualFinancialRevisionRef(churchId, userId, year);
+  const revision = (await (tx ? tx.get(ref) : ref.get())).get('revision');
+  return revision ? `${digest}:${revision}` : digest;
+}
+
 export function annualReceiptYear(receipt: Record<string, unknown>): number | null {
   if (typeof receipt.receiptYear === 'number') {
     return receipt.receiptYear;
@@ -720,8 +734,7 @@ export function partialRefundAmounts(giving: FirebaseFirestore.DocumentData): {
     typeof giving.amountCents === 'number'
       ? giving.amountCents
       : Math.round((typeof giving.amount === 'number' ? giving.amount : 0) * 100);
-  const refundedAmountCents =
-    typeof giving.stripeAmountRefundedCents === 'number' ? giving.stripeAmountRefundedCents : 0;
+  const refundedAmountCents = reversedGivingCents(giving);
   if (
     !Number.isInteger(originalAmountCents)
     || !Number.isInteger(refundedAmountCents)
@@ -748,7 +761,7 @@ export function isValidPartialRefundCorrectionReceipt(
   const givingCurrency = normalizedTaxReceiptCurrency(giving.currency);
   const receiptCurrency = normalizedTaxReceiptCurrency(receipt.currency);
 
-  return optionalTrimmedString(receipt.kind, 20) === 'single'
+  return giving.status === 'completed' && optionalTrimmedString(receipt.kind, 20) === 'single'
     && optionalTrimmedString(receipt.status, 20) !== 'voided'
     && receipt.correctionRequired !== true
     && !optionalTrimmedString(receipt.correctionReason, 120)
@@ -1441,58 +1454,21 @@ export function annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(
   );
 }
 
-async function annualReceiptSummaryPrivacyOverrides(
-  receipt: Record<string, unknown>
-): Promise<AnnualReceiptSummaryPrivacyOverrides> {
-  if (receipt.donorAnonymous === true) {
-    return annualReceiptSummaryDonorOnlyPrivacyOverrides();
-  }
-
-  const givingIds = Array.isArray(receipt.givingIds)
-    ? receipt.givingIds.filter((value): value is string => (
-        typeof value === 'string' && TAX_RECEIPT_ID_PATTERN.test(value)
-      ))
-    : [];
-  if (givingIds.length === 0) {
-    return annualReceiptSummaryDonorOnlyPrivacyOverrides();
-  }
-
-  const snapsById = await getDocumentSnapshotsById(
-    givingIds.map((givingId) => db.collection('giving').doc(givingId))
-  );
-  const givingRecords = givingIds.map((givingId) => {
-    const snap = snapsById.get(givingId);
-    return {
-      data: snap?.exists === true ? snap.data() ?? {} : {},
-    };
-  });
-
-  return annualReceiptSummaryPrivacyOverridesFromGivingRecords(givingRecords, receipt);
-}
-
 export async function upsertAnnualReceiptSummary(
   receiptId: string,
-  receipt: Record<string, unknown>,
-  overrides: Record<string, unknown> = {}
+  receipt: Record<string, unknown>
 ): Promise<void> {
-  if (receipt.kind !== 'annual') {
-    return;
-  }
-
-  const privacyOverrides = await annualReceiptSummaryPrivacyOverrides(receipt);
-  const summary = annualReceiptSummaryFromReceipt(receiptId, receipt, {
-    ...overrides,
-    ...privacyOverrides,
+  if (receipt.kind !== 'annual') return;
+  await db.runTransaction(async (tx) => {
+    const current = (await tx.get(db.collection('taxReceipts').doc(receiptId))).data();
+    if (!current || current.kind !== 'annual') return;
+    const refs = receiptCoveredGivingIds(current).map((id) => db.collection('giving').doc(id));
+    const docs = refs.length && current.donorAnonymous !== true ? await tx.getAll(...refs) : [];
+    const privacy = annualReceiptSummaryPrivacyOverridesFromCoveredGivingRecords(current,
+      docs.map((doc) => ({ id: doc.id, exists: doc.exists, data: doc.data() ?? {} })));
+    const summary = annualReceiptSummaryFromReceipt(receiptId, current, privacy);
+    if (summary) tx.set(db.collection(TAX_RECEIPT_SUMMARIES_COLLECTION).doc(receiptId), summary, { merge: true });
   });
-  if (!summary) {
-    return;
-  }
-  summary.churchReceiptVisible = summary.donorAnonymous === false;
-  summary.donorLabelPublicSafe = summary.donorAnonymous === false;
-  summary.receiptManagerSummarySafe = summary.donorAnonymous === false;
-  summary.receiptManagerSummarySafeVersion = summary.donorAnonymous === false ? TAX_RECEIPT_MANAGER_SUMMARY_SAFE_VERSION : 0;
-
-  await db.collection(TAX_RECEIPT_SUMMARIES_COLLECTION).doc(receiptId).set(summary, { merge: true });
 }
 
 export function taxReceiptEventData(input: TaxReceiptEventInput): Record<string, unknown> | null {

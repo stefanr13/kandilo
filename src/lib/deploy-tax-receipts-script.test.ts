@@ -310,10 +310,21 @@ describe('tax receipt deploy helper', () => {
     }
 
     const bootstrapSource = readFileSync(bootstrapAdminScriptPath, 'utf8');
+    for (const [path, write] of [
+      [bootstrapAdminScriptPath, 'await db.runTransaction('],
+      [makePriestScriptPath, 'await batch.commit()'],
+      [setSuperAdminScriptPath, 'await auth.setCustomUserClaims('],
+    ]) {
+      const source = readFileSync(path, 'utf8');
+      const guard = source.indexOf('if (user.disabled || !user.emailVerified)');
+      expect(guard).toBeGreaterThan(-1);
+      expect(source.indexOf(write)).toBeGreaterThan(guard);
+    }
+    expect(bootstrapSource).toContain("if (error.code !== 'auth/user-not-found') throw error;");
     expect(bootstrapSource.indexOf("const churchDoc = await db.collection('churches').doc(churchId).get();"))
-      .toBeLessThan(bootstrapSource.indexOf('const existing = await auth.getUserByEmail(email);'));
+      .toBeLessThan(bootstrapSource.indexOf('await auth.getUserByEmail(email);'));
     expect(bootstrapSource.indexOf("const churchDoc = await db.collection('churches').doc(churchId).get();"))
-      .toBeLessThan(bootstrapSource.indexOf('const created = await auth.createUser({ email, password, displayName });'));
+      .toBeLessThan(bootstrapSource.indexOf('await auth.createUser({ email, password, displayName });'));
   }, 20_000); // Sixteen CLI subprocesses can exceed the unit-test default on CI.
 
   it('rejects mistyped production readiness flags before running checks', () => {

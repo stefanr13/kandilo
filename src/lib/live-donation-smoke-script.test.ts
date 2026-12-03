@@ -1034,6 +1034,7 @@ describe('live donation smoke checker', () => {
                 { stringValue: 'validation_failed' },
                 { stringValue: 'missing_giving' },
                 { stringValue: 'unpaid_session' },
+                { stringValue: 'payment_review_required' },
               ],
             },
           },

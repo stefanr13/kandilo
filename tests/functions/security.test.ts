@@ -6,15 +6,26 @@ import {
   replayProtectedCallableOptions,
   assertFreshAppCheck,
   assertSuperAdmin,
+  getPrimaryVerifiedEmailsForUids,
   assertVerifiedNonAnonymousUser,
 } from '../../functions/src/shared/security';
 
 type CallableRequest = Parameters<typeof assertSuperAdmin>[0];
 
-vi.mock('../../functions/src/shared/firebase', () => ({ auth: {}, db: {} }));
+const getUsers = vi.hoisted(() => vi.fn());
+vi.mock('../../functions/src/shared/firebase', () => ({ auth: { getUsers }, db: {} }));
 afterEach(() => vi.unstubAllEnvs());
 
 describe('Production request security boundaries', () => {
+  it('sends restricted email only to verified enabled accounts', async () => {
+    getUsers.mockResolvedValueOnce({ users: [
+      { email: 'Member@Example.com', emailVerified: true, disabled: false },
+      { email: 'disabled@example.com', emailVerified: true, disabled: true },
+      { email: 'unverified@example.com', emailVerified: false, disabled: false },
+    ] });
+    await expect(getPrimaryVerifiedEmailsForUids(['member', 'disabled', 'unverified'])).resolves.toEqual(['member@example.com']);
+  });
+
   it('does not accept test identities when only the test-mode environment variable is set', () => {
     vi.stubEnv('FUNCTIONS_EMULATOR', 'false');
     vi.stubEnv('KANDILO_FUNCTIONS_TEST_MODE', 'true');
@@ -38,7 +49,8 @@ describe('Production request security boundaries', () => {
 
   it('verifies the original webhook bytes with the real Stripe SDK, including signature age', () => {
     vi.stubEnv('FUNCTIONS_EMULATOR', 'false');
-    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_security_regression');
+    // The SDK here only verifies local signatures and never calls the provider.
+    vi.stubEnv('STRIPE_SECRET_KEY', 'rk_live_local_signature_fixture');
     const stripe = getStripe();
     const secret = 'whsec_security_regression';
     const payload = JSON.stringify({ id: 'evt_security', type: 'checkout.session.completed', data: { object: { amount_total: 1000 } } });

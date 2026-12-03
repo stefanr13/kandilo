@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { openExternalUrl } from '../../app/native';
+import { pollWhileVisible } from '../../lib/eventPlatform/visiblePolling';
 import { APP_URL_OPENED_EVENT, type AppLocationSnapshot } from '../../app/navigation';
 import { cancelEventTicketCheckout, createEventTicketCheckout, getEventTicketPurchase, type TicketPurchase } from '../../lib/api/eventTickets';
 import { assertStripeCheckoutUrl } from '../../lib/giving/checkout';
@@ -104,16 +105,13 @@ export default function EventTickets({ portal, tiers, user, preview = false }: {
   }, [verified, user?.uid, portal.id, scope]);
 
   useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    if (!verified) return;
     const started = Date.now();
-    const poll = async () => {
+    return pollWhileVisible(async () => {
       await refresh();
-      if (!stopped && verified && Date.now() - started < 120_000) timer = setTimeout(poll, 5000);
-    };
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [refresh, purchaseId, pollEpoch]);
+      if (Date.now() - started >= 120_000) return false;
+    }, 5000);
+  }, [refresh, verified, purchaseId, pollEpoch]);
 
   useEffect(() => {
     const receive = (event: Event) => {

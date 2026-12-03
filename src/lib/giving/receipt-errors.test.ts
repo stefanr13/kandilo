@@ -21,6 +21,7 @@ const messages: ReceiptDeliveryErrorMessages = {
   unsupportedJurisdiction: 'unsupported jurisdiction',
   previouslyReceiptedAckRequired: 'confirm warning',
   partialRefundReview: 'partial refund review',
+  paymentReviewRequired: 'payment under review',
   singleIncludedInAnnual: 'included in annual',
   singleGivingChanged: 'single changed',
   annualGivingChanged: 'annual changed',
@@ -58,6 +59,7 @@ describe('receipt delivery error formatting', () => {
       .toBe('receipt issue');
     expect(receiptDeliveryErrorMessage('tax_receipt_previously_receipted_ack_required', messages))
       .toBe('confirm warning');
+    expect(callableReceiptDeliveryErrorMessage({ details: { errorCode: 'payment_review_required' } }, messages)).toBe('payment under review');
     expect(receiptDeliveryErrorMessage('stripe_partial_refund_review_required', messages))
       .toBe('partial refund review');
     expect(receiptDeliveryErrorMessage('tax_receipt_single_included_in_annual', messages))

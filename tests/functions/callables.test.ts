@@ -10259,7 +10259,7 @@ describe('Cloud Functions emulator', () => {
       adminDb.doc('giving/giving-stats-cad').set({ churchId: CHURCH_ID, status: 'completed', amount: 50, currency: 'CAD' }),
       ...['USD', 'CAD'].flatMap((currency) => [
         adminDb.doc(`giving/partial-stats-${currency}`).set({
-          churchId: CHURCH_ID, status: 'completed', amount: 100, currency, stripeAmountRefundedCents: 4000,
+          churchId: CHURCH_ID, status: 'completed', amount: 100, currency, stripeAmountRefundedCents: 4000, stripeDisputeLostCents: 1000,
         }),
         adminDb.doc(`giving/refunded-stats-${currency}`).set({
           churchId: CHURCH_ID, status: 'refunded', amount: 200, currency, stripeAmountRefundedCents: 20000,
@@ -10299,8 +10299,8 @@ describe('Cloud Functions emulator', () => {
       adminCount: 1,
       eventCount: 1,
       newsletterCount: 1,
-      donationTotal: 303.45,
-      donationTotals: [{ currency: 'USD', amount: 183.45 }, { currency: 'CAD', amount: 110 }],
+      donationTotal: 283.45,
+      donationTotals: [{ currency: 'USD', amount: 173.45 }, { currency: 'CAD', amount: 100 }],
       unclassifiedDonationCount: 1,
     });
     expect(result.stats.find((stats) => stats.churchId === 'church-missing-active-flag')).toMatchObject({
@@ -14483,7 +14483,7 @@ describe('Cloud Functions emulator', () => {
         },
         { uid: 'admin-1', email: 'admin@example.com' }
       )
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, pushDelivery: { sent: 0, failed: 0 } });
     expect((await notificationChurchLimitRef.get()).data()?.count).toBe(1);
 
     await expectCallableFails(
@@ -14741,6 +14741,15 @@ describe('Cloud Functions emulator', () => {
     expect(firstEventSnap.data()).not.toHaveProperty('createdBy');
     expect(secondEventSnap.data()).not.toHaveProperty('updatedBy');
     expect(focusLockSnap.data()).toMatchObject({ eventId: 'publish-ready-two' });
+
+    const staff = { uid: 'admin-1', email: 'admin@example.com' };
+    const second = { ...publishInput, slug: 'publish-ready-two', title: 'Different event', status: 'draft' };
+    await expectCallableFails(callCallable('saveEventPortalSetup', second, staff), 'already-exists');
+    expect((await secondEventSnap.ref.get()).get('status')).toBe('published');
+    expect((await secondEventSnap.ref.get()).get('title')).toBe('Publish Ready Two');
+    await expect(callCallable('saveEventPortalSetup', { ...second, eventId: second.slug }, staff))
+      .resolves.toMatchObject({ success: true, status: 'draft' });
+    await expectCallableFails(callCallable('saveEventPortalSetup', { ...second, eventId: 'missing-event', slug: 'missing-event' }, staff), 'not-found');
   });
 
   it('rejects draft event announcements and persists in-app delivery for published events', async () => {
@@ -14817,6 +14826,11 @@ describe('Cloud Functions emulator', () => {
       deliveredChannels: ['inApp'],
       failedChannels: [],
     });
+    const noDevices = await callCallable<unknown, { announcementId: string }>('sendEventAnnouncement',
+      { eventId: 'announcement-published', title: 'Gate reminder', body: 'Use the main gate.', channels: ['push'] },
+      { uid: 'priest-1', email: 'priest@example.com' });
+    expect(noDevices).toMatchObject({ pushSent: false, pushDelivery: { sent: 0, failed: 0 } });
+    expect((await adminDb.doc(`eventAnnouncementDelivery/${noDevices.announcementId}`).get()).get('deliveredChannels')).toEqual([]);
   });
 
   it('returns event dashboard metrics only to admins and priests for the event church', async () => {
@@ -14917,6 +14931,7 @@ describe('Cloud Functions emulator', () => {
           status: 'completed',
           amountCents: 5000,
           stripeAmountRefundedCents: 1000,
+          stripeDisputeLostCents: 300,
           currency: 'CAD',
         },
       },
@@ -15014,7 +15029,7 @@ describe('Cloud Functions emulator', () => {
       pendingFoodOrders: 1,
       foodItemsSold: 5,
       donationCount: 3,
-      donationCents: 7334,
+      donationCents: 7034,
       truncated: false,
       multiCurrency: false,
     });
@@ -15340,6 +15355,8 @@ describe('Production regression paths', () => {
     await adminDb.doc(`churches/${CHURCH_ID}/members/${uid}`).set({ userId: uid, status: 'suspended' });
     await adminDb.doc(`users/${uid}/churchMemberships/${CHURCH_ID}`).set({ status: 'suspended' });
     await adminDb.doc(`churches/orphan/members/${uid}`).set({ userId: uid, status: 'active' });
+    await adminDb.doc('eventCheckIns/deleted-user-attendance').set({ userId: uid, memberName: 'Person', memberEmail: 'other@example.com' });
+    await adminDb.doc('eventCheckIns/retained-attendance').set({ userId: 'member-1' });
     await adminDb.doc('invitations/deleted-user-invite').set({ inviteeEmail: 'other@example.com', status: 'accepted' });
     await adminDb.doc('pushTokenOwners/deleted-user-device').set({ userId: uid });
     await adminDb.doc('eventOrders/deleted-user-order').set({ customerName: 'Person', customerEmail: 'other@example.com', customerPhone: '123', specialInstructions: 'Private', totalCents: 2000 });
@@ -15348,11 +15365,12 @@ describe('Production regression paths', () => {
     await Promise.all(STORAGE_BUCKETS.map((bucket) => adminStorage.bucket(bucket).file(`users/${uid}/avatar.jpg`).save(Buffer.from('avatar'), { resumable: false })));
     await adminAuth.deleteUser(uid);
     await waitFor(async () => (await adminDb.doc(`users/${uid}`).get()).exists, (exists) => !exists, 'account cleanup');
-    for (const path of [`users/${uid}/churchMemberships/${CHURCH_ID}`, `churches/${CHURCH_ID}/members/${uid}`, `churches/orphan/members/${uid}`, 'invitations/deleted-user-invite', 'pushTokenOwners/deleted-user-device', 'eventOrderPrivate/deleted-user-order']) {
+    for (const path of [`users/${uid}/churchMemberships/${CHURCH_ID}`, `churches/${CHURCH_ID}/members/${uid}`, `churches/orphan/members/${uid}`, 'invitations/deleted-user-invite', 'eventCheckIns/deleted-user-attendance', 'pushTokenOwners/deleted-user-device', 'eventOrderPrivate/deleted-user-order']) {
       expect((await adminDb.doc(path).get()).exists).toBe(false);
     }
     expect((await adminDb.doc('eventOrders/deleted-user-order').get()).data()).toMatchObject({ customerName: 'Deleted account', customerEmail: '', customerPhone: '', specialInstructions: '', totalCents: 2000 });
     expect((await adminDb.doc('giving/retained-record').get()).exists).toBe(true);
+    expect((await adminDb.doc('eventCheckIns/retained-attendance').get()).exists).toBe(true);
     // The CLI uses the configured bucket when logged in and the appspot fallback
     // in credential-free CI. Cleanup must delete the avatar in its active bucket.
     await waitFor(
@@ -15373,6 +15391,28 @@ describe('Production regression paths', () => {
     await waitFor(async () => (await adminDb.doc(`users/${uid}`).get()).exists, (exists) => !exists, 'unverified account cleanup');
     expect((await adminDb.doc('invitations/unverified-recipient').get()).exists).toBe(true);
     expect((await adminDb.doc('invitations/unverified-sender').get()).exists).toBe(false);
+  });
+
+  it('self-joins with a complete missing profile and counts only active parishes', async () => {
+    const actor = { uid: 'other-1', email: 'other@example.com' };
+    for (const id of ['past', 'parish-two', 'parish-three']) {
+      await seedSelfJoinMembership(actor.uid, actor.email, id, id);
+    }
+    // Simulate closure before the fanout worker has updated this member's mirror.
+    await adminDb.doc('churches/past').update({ isActive: false });
+    await adminDb.doc(`users/${actor.uid}`).delete();
+    await expect(callCallable('joinChurch', { churchId: CHURCH_ID }, actor)).resolves.toEqual({ success: true });
+    const profile = await adminDb.doc(`users/${actor.uid}`).get();
+    expect(profile.data()).toMatchObject({ email: actor.email, showInDirectory: false, fcmTokens: [], taxReceiptLegalName: '' });
+    expect(profile.get('createdAt')).toBeInstanceOf(Timestamp);
+  });
+
+  it('requires a verified recipient before assigning parish access by email', async () => {
+    await adminAuth.updateUser('other-1', { emailVerified: false });
+    await expectCallableFails(callCallable('assignChurchMembershipAsSuperAdmin', {
+      churchId: CHURCH_ID, email: 'other@example.com', role: 'priest',
+    }, SUPER_ADMIN_AUTH), 'failed-precondition');
+    expect((await adminDb.doc(`churches/${CHURCH_ID}/members/other-1`).get()).exists).toBe(false);
   });
 
   it('preserves directory consent when self-joining another parish', async () => {
@@ -15408,8 +15448,19 @@ describe('Production regression paths', () => {
     expect(result.menuItems[0]).not.toHaveProperty('prepNotes');
     expect(result.announcements[0]).not.toHaveProperty('recipientEmails');
     expect(result.announcements.map((row) => row.id)).toEqual(['public-news']);
+    await adminDb.doc('eventTicketTiers/public-tier').set({ eventId: 'production-event', active: true, name: 'Ticket' });
+    await adminDb.doc('eventCampaigns/public-campaign').set({ eventId: 'production-event', active: true, title: 'Campaign' });
+    await adminDb.doc('eventPerformers/public-performer').set({ eventId: 'production-event', published: true, name: 'Choir' });
+    await adminDb.doc('eventScheduleItems/public-slot').set({ eventId: 'production-event', published: true, title: 'Concert' });
+    await adminDb.doc('eventPortals/production-event').update({ ticketsEnabled: false, campaignsEnabled: false,
+      foodDrinkEnabled: false, appearance: { showSchedule: false, showVenue: false }, venueName: 'Hall', venueAddress: '123 Main Street' });
+    const hidden = await callCallable<unknown, { portal: Record<string, unknown> }>('getPublicEventContent', { eventId: 'production-event' });
+    expect(hidden).toMatchObject({ menuItems: [], campaigns: [], ticketTiers: [], performers: [], scheduleItems: [] });
+    expect(hidden.portal).not.toHaveProperty('venueName');
+    expect(hidden.portal).not.toHaveProperty('venueAddress');
     const featured = await callCallable<unknown, { portals: unknown[] }>('getFeaturedEventPortals', { churchIds: [CHURCH_ID] });
     expect(featured.portals).toHaveLength(1);
+    expect(featured.portals[0]).not.toHaveProperty('venueAddress');
     await adminDb.doc(`churches/${CHURCH_ID}`).update({ isActive: false });
     expect(await callCallable('getPublicEventContent', { eventId: 'production-event' })).toEqual({ portal: null });
     expect(await callCallable('getFeaturedEventPortals', { churchIds: [CHURCH_ID] })).toEqual({ portals: [] });

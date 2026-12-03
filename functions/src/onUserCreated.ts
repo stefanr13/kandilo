@@ -24,6 +24,30 @@ function isAlreadyExistsError(error: unknown): boolean {
   return code === 6 || code === 'already-exists' || code === 'ALREADY_EXISTS';
 }
 
+export function initialUserProfile(user: BootstrapUserProfileInput) {
+  return {
+    email: user.email ?? '',
+    displayName: user.displayName ?? '',
+    photoURL: user.photoURL ?? null,
+    preferredLanguage: 'English',
+    phone: '',
+    ministries: [],
+    description: '',
+    showInDirectory: false,
+    taxReceiptLegalName: '',
+    taxReceiptAddress: {
+      line1: '',
+      line2: '',
+      city: '',
+      region: '',
+      postalCode: '',
+      country: '',
+    },
+    fcmTokens: [],
+    createdAt: FieldValue.serverTimestamp(),
+  };
+}
+
 export async function bootstrapUserProfileDocument(
   user: BootstrapUserProfileInput
 ): Promise<BootstrapUserProfileResult> {
@@ -34,27 +58,7 @@ export async function bootstrapUserProfileDocument(
 
   const userRef = db.collection('users').doc(user.uid);
   try {
-    await userRef.create({
-      email: user.email ?? '',
-      displayName: user.displayName ?? '',
-      photoURL: user.photoURL ?? null,
-      preferredLanguage: 'English',
-      phone: '',
-      ministries: [],
-      description: '',
-      showInDirectory: false,
-      taxReceiptLegalName: '',
-      taxReceiptAddress: {
-        line1: '',
-        line2: '',
-        city: '',
-        region: '',
-        postalCode: '',
-        country: '',
-      },
-      fcmTokens: [],
-      createdAt: FieldValue.serverTimestamp(),
-    });
+    await userRef.create(initialUserProfile(user));
     logger.info(`Created Firestore profile for user ${user.uid}`);
     return 'created';
   } catch (error) {

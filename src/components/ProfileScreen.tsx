@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowLeft, Camera, Mail, Phone, FileText,
   Lock, X, Eye, EyeOff, Globe, LogOut, Church, LogOut as LeaveIcon,
-  Loader2, MapPin, ShieldCheck,
+  Loader2, MapPin, ShieldCheck, UserRound,
 } from 'lucide-react';
 import {
   EmailAuthProvider,
@@ -124,48 +124,52 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
     cell: '',
     ministries: [] as string[],
     description: '',
-    showInDirectory: true,
+    showInDirectory: false,
     preferredLanguage: language,
     taxReceiptLegalName: '',
     taxReceiptAddress: EMPTY_TAX_RECEIPT_ADDRESS,
   });
   const [profileBaseline, setProfileBaseline] = useState<typeof formData | null>(null);
 
-  useEffect(() => {
-    if (!user) {
-      return;
-    }
+  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
+  const [profileLoadAttempt, setProfileLoadAttempt] = useState(0);
 
+  useEffect(() => {
     let cancelled = false;
+    setProfileBaseline(null);
+    setProfileLoadFailed(false);
+    if (!user) return;
 
     void getUserProfile(user.uid)
       .then((profile) => {
-        if (cancelled) {
+        if (cancelled) return;
+        if (!profile) {
+          setProfileLoadFailed(true);
           return;
         }
 
         const nextFormData = {
-          fullName: profile?.displayName || user.displayName || '',
-          email: user.email ?? profile?.email ?? '',
-          cell: profile?.phone ?? '',
-          ministries: profile?.ministries ?? [],
-          description: profile?.description ?? '',
-          showInDirectory: profile?.showInDirectory ?? true,
-          preferredLanguage: profile?.preferredLanguage ?? language,
-          taxReceiptLegalName: profile?.taxReceiptLegalName ?? '',
-          taxReceiptAddress: profile?.taxReceiptAddress ?? EMPTY_TAX_RECEIPT_ADDRESS,
+          fullName: profile.displayName || user.displayName || '',
+          email: user.email ?? profile.email,
+          cell: profile.phone ?? '',
+          ministries: profile.ministries ?? [],
+          description: profile.description ?? '',
+          showInDirectory: profile.showInDirectory === true,
+          preferredLanguage: profile.preferredLanguage,
+          taxReceiptLegalName: profile.taxReceiptLegalName ?? '',
+          taxReceiptAddress: profile.taxReceiptAddress ?? EMPTY_TAX_RECEIPT_ADDRESS,
         };
         setFormData(nextFormData);
         setProfileBaseline(nextFormData);
       })
       .catch((error) => {
+        if (cancelled) return;
         console.error('Failed to load profile:', error);
+        setProfileLoadFailed(true);
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [language, user]);
+    return () => { cancelled = true; };
+  }, [user, profileLoadAttempt]);
 
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [passwordForm, setPasswordForm] = useState({
@@ -187,7 +191,7 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
   }, [user?.photoURL]);
 
   const handleSaveProfile = async () => {
-    if (!user) return;
+    if (!user || !profileBaseline || profileSaving) return;
 
     const fullName = formData.fullName.trim();
     if (!fullName) {
@@ -202,9 +206,8 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
         await updateFirebaseProfile(user, { displayName: fullName });
       }
 
-      const onlyLanguageChanged = Boolean(
-        profileBaseline
-        && formData.preferredLanguage !== profileBaseline.preferredLanguage
+      const onlyLanguageChanged = (
+        formData.preferredLanguage !== profileBaseline.preferredLanguage
         && fullName === profileBaseline.fullName.trim()
         && formData.cell.trim() === profileBaseline.cell.trim()
         && formData.showInDirectory === profileBaseline.showInDirectory
@@ -221,14 +224,14 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
         await updateUserLanguage(user.uid, formData.preferredLanguage);
       } else {
         await updateUserProfile(user.uid, {
-        displayName: fullName,
-        preferredLanguage: formData.preferredLanguage,
-        phone: formData.cell.trim(),
-        ministries: formData.ministries,
-        description: formData.description.trim(),
-        showInDirectory: formData.showInDirectory,
-        taxReceiptLegalName: formData.taxReceiptLegalName,
-        taxReceiptAddress: formData.taxReceiptAddress,
+          displayName: fullName,
+          preferredLanguage: formData.preferredLanguage,
+          phone: formData.cell.trim(),
+          ministries: formData.ministries,
+          description: formData.description.trim(),
+          showInDirectory: formData.showInDirectory,
+          taxReceiptLegalName: formData.taxReceiptLegalName,
+          taxReceiptAddress: formData.taxReceiptAddress,
         });
       }
 
@@ -380,12 +383,13 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
           <div className="flex flex-col items-center mb-10">
             <div className="relative group">
               <div className="w-32 h-32 rounded-[48px] overflow-hidden border-4 border-white shadow-2xl shadow-black/10">
-                <img
-                  src={avatarUrl || `https://i.pravatar.cc/150?u=${user?.uid ?? 'default'}`}
-                  alt={formData.fullName}
-                  className="w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt={formData.fullName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="flex h-full items-center justify-center bg-gray-100 text-gray-400">
+                    <UserRound size={48} aria-hidden="true" />
+                  </div>
+                )}
               </div>
               <input
                 ref={avatarInputRef}
@@ -468,186 +472,193 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
 
         {/* ── Right panel: form fields + actions ─────────────────── */}
         <div className="space-y-6">
-          <div className="space-y-2">
-            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.fullName}</label>
-            <input 
-              type="text" 
-              value={formData.fullName}
-              onChange={(e) => setFormData({...formData, fullName: e.target.value})}
-              className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.email}</label>
-            <div className="relative">
-              <Mail size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
-              <input 
-                type="email" 
-                value={formData.email}
-                readOnly
-                className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 transition-all"
-              />
+          {profileLoadFailed ? (
+            <div role="alert" className="flex items-center gap-3 text-sm text-red-700">
+              {extra.unableLoadProfile}
+              <button type="button" className="font-bold underline" onClick={() => setProfileLoadAttempt((value) => value + 1)}>
+                {commonT.retry}
+              </button>
             </div>
-            <p className="text-[10px] font-bold text-gray-400 ml-1">{extra.emailManaged}</p>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.cell}</label>
-            <div className="relative">
-              <Phone size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
-              <input 
-                type="tel" 
-                value={formData.cell}
-                onChange={(e) => setFormData({...formData, cell: e.target.value})}
-                className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-3 border-t border-gray-100 pt-6">
-            <div className="flex items-center gap-2">
-              <FileText size={16} className="text-[#800000]" />
-              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                {extra.taxReceiptDetails}
-              </label>
-            </div>
-            <p className="rounded-2xl bg-gray-50 px-5 py-4 text-xs font-bold leading-relaxed text-gray-500">
-              {extra.taxReceiptPrivacyNote}
-            </p>
+          ) : !profileBaseline && user && <p role="status" className="text-sm text-gray-500">{commonT.loading}</p>}
+          <fieldset disabled={!profileBaseline || profileSaving} className="min-w-0 space-y-6">
             <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                {extra.taxReceiptLegalName}
-              </label>
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.fullName}</label>
               <input
                 type="text"
-                value={formData.taxReceiptLegalName}
-                onChange={(e) => setFormData({ ...formData, taxReceiptLegalName: e.target.value })}
-                placeholder={formData.fullName}
+                value={formData.fullName}
+                onChange={(e) => setFormData({...formData, fullName: e.target.value})}
                 className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
               />
             </div>
+
             <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                {extra.taxReceiptAddressLine1}
-              </label>
-              <input
-                type="text"
-                value={formData.taxReceiptAddress.line1}
-                onChange={(e) => setFormData({
-                  ...formData,
-                  taxReceiptAddress: { ...formData.taxReceiptAddress, line1: e.target.value },
-                })}
-                className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-              />
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.email}</label>
+              <div className="relative">
+                <Mail size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
+                <input
+                  type="email"
+                  value={formData.email}
+                  readOnly
+                  className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 transition-all"
+                />
+              </div>
+              <p className="text-[10px] font-bold text-gray-400 ml-1">{extra.emailManaged}</p>
             </div>
+
             <div className="space-y-2">
-              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                {extra.taxReceiptAddressLine2}
-              </label>
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.cell}</label>
+              <div className="relative">
+                <Phone size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
+                <input
+                  type="tel"
+                  value={formData.cell}
+                  onChange={(e) => setFormData({...formData, cell: e.target.value})}
+                  className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3 border-t border-gray-100 pt-6">
+              <div className="flex items-center gap-2">
+                <FileText size={16} className="text-[#800000]" />
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">
+                  {extra.taxReceiptDetails}
+                </label>
+              </div>
+              <p className="rounded-2xl bg-gray-50 px-5 py-4 text-xs font-bold leading-relaxed text-gray-500">
+                {extra.taxReceiptPrivacyNote}
+              </p>
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                  {extra.taxReceiptLegalName}
+                </label>
+                <input
+                  type="text"
+                  value={formData.taxReceiptLegalName}
+                  onChange={(e) => setFormData({ ...formData, taxReceiptLegalName: e.target.value })}
+                  placeholder={formData.fullName}
+                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                  {extra.taxReceiptAddressLine1}
+                </label>
+                <input
+                  type="text"
+                  value={formData.taxReceiptAddress.line1}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    taxReceiptAddress: { ...formData.taxReceiptAddress, line1: e.target.value },
+                  })}
+                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                  {extra.taxReceiptAddressLine2}
+                </label>
+                <input
+                  type="text"
+                  value={formData.taxReceiptAddress.line2}
+                  onChange={(e) => setFormData({
+                    ...formData,
+                    taxReceiptAddress: { ...formData.taxReceiptAddress, line2: e.target.value },
+                  })}
+                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                    {extra.taxReceiptCity}
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.taxReceiptAddress.city}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      taxReceiptAddress: { ...formData.taxReceiptAddress, city: e.target.value },
+                    })}
+                    className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                    {extra.taxReceiptRegion}
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.taxReceiptAddress.region}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      taxReceiptAddress: { ...formData.taxReceiptAddress, region: e.target.value },
+                    })}
+                    className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                    {extra.taxReceiptPostalCode}
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.taxReceiptAddress.postalCode}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      taxReceiptAddress: { ...formData.taxReceiptAddress, postalCode: e.target.value },
+                    })}
+                    className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                    {extra.taxReceiptCountry}
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.taxReceiptAddress.country}
+                    onChange={(e) => setFormData({
+                      ...formData,
+                      taxReceiptAddress: { ...formData.taxReceiptAddress, country: e.target.value },
+                    })}
+                    className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-4 rounded-2xl bg-gray-50 p-5 cursor-pointer">
               <input
-                type="text"
-                value={formData.taxReceiptAddress.line2}
-                onChange={(e) => setFormData({
-                  ...formData,
-                  taxReceiptAddress: { ...formData.taxReceiptAddress, line2: e.target.value },
-                })}
-                className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
+                type="checkbox"
+                checked={formData.showInDirectory}
+                onChange={(event) => setFormData({ ...formData, showInDirectory: event.target.checked })}
+                className="h-5 w-5 accent-[#800000]"
               />
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                  {extra.taxReceiptCity}
-                </label>
-                <input
-                  type="text"
-                  value={formData.taxReceiptAddress.city}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    taxReceiptAddress: { ...formData.taxReceiptAddress, city: e.target.value },
-                  })}
-                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                  {extra.taxReceiptRegion}
-                </label>
-                <input
-                  type="text"
-                  value={formData.taxReceiptAddress.region}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    taxReceiptAddress: { ...formData.taxReceiptAddress, region: e.target.value },
-                  })}
-                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                  {extra.taxReceiptPostalCode}
-                </label>
-                <input
-                  type="text"
-                  value={formData.taxReceiptAddress.postalCode}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    taxReceiptAddress: { ...formData.taxReceiptAddress, postalCode: e.target.value },
-                  })}
-                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
-                  {extra.taxReceiptCountry}
-                </label>
-                <input
-                  type="text"
-                  value={formData.taxReceiptAddress.country}
-                  onChange={(e) => setFormData({
-                    ...formData,
-                    taxReceiptAddress: { ...formData.taxReceiptAddress, country: e.target.value },
-                  })}
-                  className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
-                />
+              <span>
+                <span className="block text-sm font-bold text-gray-900">{t.showInDirectory}</span>
+                <span className="block text-xs text-gray-500">{t.showInDirectorySub}</span>
+              </span>
+            </label>
+
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.preferredLanguage}</label>
+              <div className="relative">
+                <Globe size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
+                <select
+                  value={formData.preferredLanguage}
+                  onChange={(e) =>
+                    setFormData({ ...formData, preferredLanguage: e.target.value as Language })
+                  }
+                  className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all appearance-none"
+                >
+                  {LANGUAGES.map(lang => (
+                    <option key={lang} value={lang}>{lang}</option>
+                  ))}
+                </select>
               </div>
             </div>
-          </div>
-
-          <label className="flex items-center gap-4 rounded-2xl bg-gray-50 p-5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={formData.showInDirectory}
-              onChange={(event) => setFormData({ ...formData, showInDirectory: event.target.checked })}
-              disabled={!profileBaseline || profileSaving}
-              className="h-5 w-5 accent-[#800000]"
-            />
-            <span>
-              <span className="block text-sm font-bold text-gray-900">{t.showInDirectory}</span>
-              <span className="block text-xs text-gray-500">{t.showInDirectorySub}</span>
-            </span>
-          </label>
-
-          <div className="space-y-2">
-            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.preferredLanguage}</label>
-            <div className="relative">
-              <Globe size={16} className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-300" />
-              <select 
-                value={formData.preferredLanguage}
-                onChange={(e) =>
-                  setFormData({ ...formData, preferredLanguage: e.target.value as Language })
-                }
-                className="w-full bg-gray-50 border-none rounded-2xl pl-14 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all appearance-none"
-              >
-                {LANGUAGES.map(lang => (
-                  <option key={lang} value={lang}>{lang}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          
+          </fieldset>
 
           {/* ── My Churches (mobile only — desktop shows in left panel) ── */}
           <div className="lg:hidden space-y-3">
@@ -795,7 +806,7 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
 
             <button
               onClick={() => void handleSaveProfile()}
-              disabled={profileSaving}
+              disabled={!profileBaseline || profileSaving}
               className="w-full py-5 bg-gray-900 text-white rounded-3xl font-black text-[10px] uppercase tracking-widest hover:bg-[#800000] transition-all shadow-xl shadow-black/10 active:scale-95 disabled:opacity-60 flex items-center justify-center gap-2"
             >
               {profileSaving ? <Loader2 size={14} className="animate-spin" /> : null}

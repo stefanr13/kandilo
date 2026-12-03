@@ -30,6 +30,9 @@ export async function reserveGivingCheckout(
       if (existing.get('status') === 'completed' || existing.get('status') === 'refunded') {
         throw new HttpsError('already-exists', 'This donation has already been paid. Check your giving history.', { code: 'checkout_already_paid' });
       }
+      if (existing.get('status') === 'payment_review_required') {
+        throw new HttpsError('failed-precondition', 'This payment is under review. Contact the parish before making another donation.');
+      }
       if (existing.get('status') === 'failed') {
         throw new HttpsError('failed-precondition', 'This payment has failed or expired. Start a new donation.', { code: 'checkout_expired' });
       }

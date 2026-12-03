@@ -7,6 +7,7 @@ import type {
   EventSetupChecklist,
 } from '../eventPlatform/model';
 import { callFunction } from './client';
+import type { PushDelivery } from './notifications';
 
 export interface SaveEventPortalSetupInput {
   eventId?: string;
@@ -76,26 +77,23 @@ export async function saveEventPortalSetup(input: SaveEventPortalSetupInput): Pr
   }>('saveEventPortalSetup', input);
 }
 
+interface EventAnnouncementResult {
+  success: boolean;
+  announcementId: string;
+  pushSent: boolean;
+  pushDelivery?: PushDelivery | null;
+  emailSent: boolean;
+  emailRecipientCount: number;
+}
+
 export async function sendEventAnnouncement(input: {
   eventId: string;
   title: string;
   body: string;
   priority: EventAnnouncementPriority;
   channels: EventAnnouncementChannel[];
-}): Promise<{
-  success: boolean;
-  announcementId: string;
-  pushSent: boolean;
-  emailSent: boolean;
-  emailRecipientCount: number;
-}> {
-  return callFunction<typeof input, {
-    success: boolean;
-    announcementId: string;
-    pushSent: boolean;
-    emailSent: boolean;
-    emailRecipientCount: number;
-  }>('sendEventAnnouncement', input);
+}): Promise<EventAnnouncementResult> {
+  return callFunction<typeof input, EventAnnouncementResult>('sendEventAnnouncement', input);
 }
 
 export async function upsertEventMenuItem(input: UpsertEventMenuItemInput): Promise<{

@@ -56,6 +56,9 @@ function validEndpoint(overrides: Record<string, unknown> = {}) {
       'checkout.session.expired',
       'checkout.session.async_payment_failed',
       'charge.refunded',
+      'charge.dispute.created',
+      'charge.dispute.closed',
+      'refund.failed',
     ],
     secret: 'whsec_live_created_once',
     ...overrides,
@@ -79,6 +82,9 @@ describe('live Stripe webhook setup helper', () => {
       'checkout.session.expired',
       'checkout.session.async_payment_failed',
       'charge.refunded',
+      'charge.dispute.created',
+      'charge.dispute.closed',
+      'refund.failed',
     ]);
     expect(plan.curl).toContain('Authorization: Bearer $STRIPE_SECRET_KEY');
     expect(plan.curl).toContain('Stripe-Version: 2026-04-22.dahlia');

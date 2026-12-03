@@ -1,4 +1,5 @@
 import { Timestamp } from 'firebase-admin/firestore';
+import { HttpsError } from 'firebase-functions/v2/https';
 import { db } from '../../shared/firebase';
 import {
   broadYearWindow,
@@ -17,7 +18,7 @@ export async function loadAnnualGivingDocs(
     .collection('giving')
     .where('churchId', '==', churchId)
     .where('userId', '==', userId)
-    .where('status', '==', 'completed')
+    .where('status', 'in', ['completed', 'payment_review_required'])
     .where('completedAt', '>=', start)
     .where('completedAt', '<', end)
     .orderBy('completedAt', 'asc')
@@ -36,6 +37,11 @@ export function validAnnualGivingFromSnaps(
   year: number,
   timezone: unknown
 ): Array<{ snap: FirebaseFirestore.DocumentSnapshot; data: FirebaseFirestore.DocumentData }> {
+  if (givingSnaps.some((snap) => {
+    const gift = snap.data();
+    return gift?.status === 'payment_review_required' && gift.churchId === churchId && gift.userId === userId
+      && gift.completedAt instanceof Timestamp && datePartsForReceipt(gift.completedAt, timezone).year === year;
+  })) throw new HttpsError('failed-precondition', 'Annual receipts are paused while a donation is under payment review.', { errorCode: 'payment_review_required' });
   return givingSnaps
     .map((snap) => ({ snap, data: snap.data() ?? {} }))
     .filter(({ snap, data }) => {

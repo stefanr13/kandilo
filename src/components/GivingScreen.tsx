@@ -66,6 +66,8 @@ import {
   donorGivingReceiptActionAvailability,
   donorTaxReceiptActionAvailability,
 } from '../lib/giving/donor-receipt-actions';
+import { openReceiptPdf } from '../lib/giving/receipt-pdf';
+import { getReceiptYear } from '../lib/giving/receipt-year';
 import { subscribeToChurch } from '../lib/db/churches';
 import {
   EMPTY_TAX_RECEIPT_ADDRESS,
@@ -106,7 +108,7 @@ interface ReceiptChurchState {
 async function waitForGivingStatus(givingId: string): Promise<GivingStatus> {
   for (let attempt = 0; attempt < GIVING_CONFIRMATION_ATTEMPTS; attempt++) {
     const status = await getGivingStatus(givingId);
-    if (status === 'completed' || status === 'failed') {
+    if (status === 'completed' || status === 'failed' || status === 'payment_review_required') {
       return status;
     }
     await new Promise((resolve) => window.setTimeout(resolve, GIVING_CONFIRMATION_DELAY_MS));
@@ -180,6 +182,7 @@ export default function GivingScreen({
   const extra = extraCopy.giving;
   const profileExtra = extraCopy.profile;
   const receiptDeliveryErrorMessages: ReceiptDeliveryErrorMessages = {
+    paymentReviewRequired: extra.paymentReviewRequired,
     fallback: extra.taxReceiptSendError,
     emailNotConfigured: extra.taxReceiptEmailNotConfigured,
     emailInvalidConfiguration: extra.taxReceiptEmailInvalidConfiguration,
@@ -485,6 +488,8 @@ export default function GivingScreen({
           pendingCheckoutRef.current = null;
           setCheckoutMessage('');
           triggerSuccessCelebration();
+        } else if (status === 'payment_review_required') {
+          setCheckoutMessage(extra.paymentReviewRequired);
         } else if (status === 'failed') {
           setCheckoutMessage(extra.stripeFailed);
         } else {
@@ -513,7 +518,7 @@ export default function GivingScreen({
       canceled = true;
       window.removeEventListener(APP_URL_OPENED_EVENT, handleNativeUrl as EventListener);
     };
-  }, [currentUser?.uid, currentUser?.emailVerified, extra.canceled, extra.confirming, extra.confirmMissing, extra.stillConfirming, extra.stripeFailed]);
+  }, [currentUser?.uid, currentUser?.emailVerified, extra.canceled, extra.confirming, extra.confirmMissing, extra.stillConfirming, extra.stripeFailed, extra.paymentReviewRequired]);
 
   const triggerSuccessCelebration = () => {
     setGivingPhase('success');
@@ -544,8 +549,16 @@ export default function GivingScreen({
       ? activeChurchTimezone
       : receiptChurchStates[churchId]?.timezone || 'UTC'
   );
+  const heldGifts = givingRecords.filter((gift) => gift.status === 'payment_review_required');
+  const annualPaymentHeld = (churchId: string, year: number | null) => heldGifts.some((gift) => (
+    gift.churchId === churchId && gift.completedAt && getReceiptYear(gift.completedAt, receiptTimezoneForChurch(churchId)) === year
+  ));
+  const receiptPaymentHeld = (receipt: FirestoreTaxReceiptRecord) => receipt.kind === 'annual'
+    ? annualPaymentHeld(receipt.churchId, receipt.receiptYear)
+    : heldGifts.some((gift) => gift.id === receipt.givingId);
   const receiptActionContextForChurch = (churchId: string) => ({
     activeChurchId: churchId,
+    receiptPaymentHeld,
     activeChurchTaxReceiptReady: taxReceiptReadyForChurch(churchId),
     activeChurchTaxReceiptUnsupported: taxReceiptStateForChurch(churchId) === 'unsupported_jurisdiction',
   });
@@ -914,6 +927,7 @@ export default function GivingScreen({
   );
 
   const blockedTaxReceiptMessage = (receipt: FirestoreTaxReceiptRecord): string => {
+    if (receiptPaymentHeld(receipt)) return extra.paymentReviewRequired;
     const receiptAction = donorTaxReceiptActionAvailability(receipt, receiptActionContextForChurch(receipt.churchId));
     if (receiptAction.unsupportedJurisdiction) {
       return extra.taxReceiptUnsupportedJurisdiction;
@@ -944,53 +958,7 @@ export default function GivingScreen({
     )
   );
 
-  const handlePrintTaxReceipt = () => {
-    if (!selectedReceipt) {
-      return;
-    }
-    if (selectedReceipt.jurisdiction === 'CA') {
-      void handleDownloadTaxReceipt(selectedReceipt.id);
-      return;
-    }
-    if (taxReceiptActionBlocked(selectedReceipt)) {
-      setReceiptMessage(blockedTaxReceiptMessage(selectedReceipt));
-      return;
-    }
-
-    document.body.classList.add('tax-receipt-printing');
-    const cleanup = () => {
-      document.body.classList.remove('tax-receipt-printing');
-      window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
-    window.print();
-    window.setTimeout(cleanup, 1000);
-  };
-
-  const savePdfAttachment = (filename: string, content: string, contentType: string) => {
-    const byteCharacters = window.atob(content);
-    const byteArrays: Uint8Array[] = [];
-    for (let offset = 0; offset < byteCharacters.length; offset += 1024) {
-      const slice = byteCharacters.slice(offset, offset + 1024);
-      const bytes = new Uint8Array(slice.length);
-      for (let index = 0; index < slice.length; index += 1) {
-        bytes[index] = slice.charCodeAt(index);
-      }
-      byteArrays.push(bytes);
-    }
-
-    const blob = new Blob(byteArrays, { type: contentType });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename || 'tax-receipt.pdf';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadTaxReceipt = async (receiptId: string) => {
+  const handleDownloadTaxReceipt = async (receiptId: string, mode: 'download' | 'print' = 'download') => {
     if (selectedReceipt?.id === receiptId && taxReceiptActionBlocked(selectedReceipt)) {
       setReceiptMessage(blockedTaxReceiptMessage(selectedReceipt));
       return;
@@ -1002,8 +970,7 @@ export default function GivingScreen({
     setDownloadingReceiptId(receiptId);
     setReceiptMessage('');
     try {
-      const attachment = await downloadTaxReceiptPdf({ receiptId });
-      savePdfAttachment(attachment.filename, attachment.content, attachment.contentType);
+      await openReceiptPdf(() => downloadTaxReceiptPdf({ receiptId }), mode);
     } catch (error) {
       console.error('Failed to download tax receipt:', error);
       setReceiptMessage(callableReceiptDeliveryErrorMessage(error, receiptDownloadErrorMessages));
@@ -1056,6 +1023,7 @@ export default function GivingScreen({
     )
       ? extra.taxReceiptUnsupportedJurisdiction
       : extra.taxReceiptUnavailable;
+    if (record.status === 'payment_review_required') return extra.paymentReviewRequired;
     if (coveredByAnnualReceipt) return extra.taxReceiptIncludedInAnnual;
     if (record.taxReceiptStatus === 'voided') return extra.taxReceiptVoided;
     if (recordUnsupportedJurisdiction) return extra.taxReceiptUnsupportedJurisdiction;
@@ -1100,6 +1068,7 @@ export default function GivingScreen({
   };
 
   const taxReceiptStatusLabel = (receipt: FirestoreTaxReceiptRecord): string => {
+    if (receiptPaymentHeld(receipt)) return extra.paymentReviewRequired;
     const receiptAction = donorTaxReceiptActionAvailability(
       receipt,
       receiptActionContextForChurch(receipt.churchId)
@@ -1147,8 +1116,8 @@ export default function GivingScreen({
     return (
       <div className="fixed inset-0 z-[220] flex items-end justify-center bg-black/60 px-4 py-6 backdrop-blur-sm sm:items-center">
         <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-[28px] bg-white shadow-2xl">
-          <div className="tax-receipt-print bg-white p-6 sm:p-8">
-            <div className="tax-receipt-no-print mb-6 flex items-start justify-between gap-4 border-b border-gray-100 pb-5">
+          <div className="print:hidden bg-white p-6 sm:p-8">
+            <div className="mb-6 flex items-start justify-between gap-4 border-b border-gray-100 pb-5">
               <div>
                 <span className="mb-2 block text-[10px] font-black uppercase tracking-[0.2em] text-[#937022]">
                   {receiptDetailLabel}
@@ -1187,6 +1156,8 @@ export default function GivingScreen({
               )}
             </div>
 
+            {receiptPaymentHeld(selectedReceipt) && <p className="mb-4 text-sm font-bold text-amber-700">{extra.paymentReviewRequired}</p>}
+            {receiptMessage && <p role="status" className="mb-4 text-sm font-bold text-[#800000]">{receiptMessage}</p>}
             {selectedReceipt.status === 'voided' && (
               <p className="mb-6 rounded-2xl bg-red-50 p-4 text-xs font-bold leading-relaxed text-red-700">
                 {extra.taxReceiptVoidedWarning}
@@ -1370,7 +1341,7 @@ export default function GivingScreen({
               </p>
             )}
 
-            <div className="tax-receipt-no-print mt-6 flex flex-col gap-3 sm:flex-row">
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row">
               {!receiptActionBlocked && (
                 <>
                   <button
@@ -1386,7 +1357,8 @@ export default function GivingScreen({
                     {extra.downloadTaxReceipt}
                   </button>
                   {selectedReceipt.jurisdiction !== 'CA' && <button
-                    onClick={handlePrintTaxReceipt}
+                    onClick={() => void handleDownloadTaxReceipt(selectedReceipt.id, 'print')}
+                    disabled={downloadingReceiptId === selectedReceipt.id}
                     className="flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-gray-900 px-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-[#800000]"
                   >
                     <Printer size={15} />
@@ -1401,7 +1373,7 @@ export default function GivingScreen({
                 {extra.closeReceipt}
               </button>
             </div>
-            {selectedReceipt.jurisdiction === 'CA' && <p className="tax-receipt-no-print mt-3 text-xs font-semibold text-gray-500">Download the signed PDF for your official receipt. This on-screen summary is not the official document.</p>}
+            {selectedReceipt.jurisdiction === 'CA' && <p className="mt-3 text-xs font-semibold text-gray-500">Download the signed PDF for your official receipt. This on-screen summary is not the official document.</p>}
           </div>
         </div>
       </div>
@@ -1909,6 +1881,7 @@ export default function GivingScreen({
                 safeReceiptErrorCode(annualReceiptErrorCode) === TAX_RECEIPT_MISSING_EMAIL_OR_AMOUNT_CODE;
               const annualTaxReceiptState = taxReceiptStateForChurch(row.churchId);
               const annualTaxReceiptReady = taxReceiptReadyForChurch(row.churchId);
+              const paymentReviewRequired = annualPaymentHeld(row.churchId, row.year);
               const annualKey = row.key;
               const sending = sendingAnnualReceiptKey === annualKey;
               const annualIncludesPreviouslyReceipted =
@@ -1932,6 +1905,7 @@ export default function GivingScreen({
                 row.candidateHasEligibleGiving,
                 annualTaxReceiptReady,
                 {
+                  paymentReviewRequired,
                   candidateAmountCents: row.candidateAmountCents,
                   candidateEligibleAmountCents: row.candidateEligibleAmountCents,
                   taxReceiptIssuanceUnsupported: annualTaxReceiptState === 'unsupported_jurisdiction',
@@ -1998,7 +1972,9 @@ export default function GivingScreen({
                         </p>
                       )}
                       <p className="mt-1 truncate text-[10px] font-black uppercase tracking-widest text-[#937022]">
-                        {annualReceiptReissueAvailable
+                        {paymentReviewRequired
+                          ? extra.paymentReviewRequired
+                        : annualReceiptReissueAvailable
                           ? extra.annualReceiptAvailable
                         : annualReceiptVoided
                           ? extra.taxReceiptVoided

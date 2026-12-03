@@ -1,7 +1,8 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { isFunctionsEmulatorTestMode } from './emulatorTest';
 import { createHash } from 'node:crypto';
-import { db, fcm } from './firebase';
+import { auth, db, fcm } from './firebase';
+import { sanitizedErrorContext } from './logging';
 
 const INVALID_FCM_ERROR_CODES = new Set([
   'messaging/invalid-registration-token',
@@ -16,7 +17,8 @@ export async function notifyChurchMembers(
   body: string,
   data: Record<string, string> = {},
   targetRoles?: string[]
-): Promise<void> {
+): Promise<{ sent: number; failed: number }> {
+  const delivery = { sent: 0, failed: 0 };
   if (isFunctionsEmulatorTestMode()) {
     await db.collection('functionTestPushNotifications').add({
       churchId,
@@ -26,7 +28,7 @@ export async function notifyChurchMembers(
       targetRoles: targetRoles ?? ['member', 'admin', 'treasurer', 'priest'],
       recordedAt: FieldValue.serverTimestamp(),
     });
-    return;
+    return delivery;
   }
 
   let membersQuery: FirebaseFirestore.Query = db
@@ -41,10 +43,9 @@ export async function notifyChurchMembers(
 
   const membersSnap = await membersQuery.get();
   const uids = membersSnap.docs.map((d) => d.id);
-  if (uids.length === 0) return;
+  if (uids.length === 0) return delivery;
 
   const allTokens: string[] = [];
-  const tokenOwners = new Map<string, string>();
   const chunkSize = 500;
 
   for (let i = 0; i < uids.length; i += chunkSize) {
@@ -58,7 +59,6 @@ export async function notifyChurchMembers(
           .slice(-MAX_TOKENS_PER_USER);
         for (const token of cleanTokens) {
           allTokens.push(token);
-          tokenOwners.set(token, userDoc.id);
           if (allTokens.length >= MAX_TOKENS_PER_FANOUT) {
             break;
           }
@@ -76,7 +76,7 @@ export async function notifyChurchMembers(
 
   const candidates = [...new Set(allTokens.filter(Boolean))];
   const recipients = new Set(uids);
-  const tokens: string[] = [];
+  const tokenOwners = new Map<string, string>();
   for (let i = 0; i < candidates.length; i += 500) {
     const chunk = candidates.slice(i, i + 500);
     const owners = await db.getAll(...chunk.map((token) => db.collection('pushTokenOwners')
@@ -84,24 +84,39 @@ export async function notifyChurchMembers(
     owners.forEach((owner, index) => {
       const uid = owner.data()?.userId;
       if (typeof uid === 'string' && recipients.has(uid)) {
-        tokens.push(chunk[index]);
         tokenOwners.set(chunk[index], uid);
       }
     });
   }
-  if (tokens.length === 0) return;
-
+  const owners = [...new Set(tokenOwners.values())];
+  const activeOwners = new Set<string>();
+  for (let i = 0; i < owners.length; i += 100) {
+    const { users } = await auth.getUsers(owners.slice(i, i + 100).map((uid) => ({ uid })));
+    users.forEach((user) => {
+      if (!user.disabled && user.emailVerified) activeOwners.add(user.uid);
+    });
+  }
+  const tokens = [...tokenOwners.keys()].filter((token) => activeOwners.has(tokenOwners.get(token)!));
   const staleTokensByUser = new Map<string, string[]>();
 
   for (let i = 0; i < tokens.length; i += 500) {
     const batch = tokens.slice(i, i + 500);
-    const response = await fcm.sendEachForMulticast({
-      tokens: batch,
-      notification: { title, body },
-      data,
-      android: { priority: 'high' },
-      apns: { payload: { aps: { sound: 'default' } } },
-    });
+    let response;
+    try {
+      response = await fcm.sendEachForMulticast({
+        tokens: batch,
+        notification: { title, body },
+        data,
+        android: { priority: 'high' },
+        apns: { payload: { aps: { sound: 'default' } } },
+      });
+    } catch (error) {
+      delivery.failed += batch.length;
+      console.error('Push batch failed.', sanitizedErrorContext(error));
+      continue;
+    }
+    delivery.sent += response.successCount;
+    delivery.failed += response.failureCount;
 
     response.responses.forEach((result, index) => {
       if (result.success || !result.error || !INVALID_FCM_ERROR_CODES.has(result.error.code)) {
@@ -120,15 +135,13 @@ export async function notifyChurchMembers(
     });
   }
 
-  if (staleTokensByUser.size === 0) {
-    return;
+  if (staleTokensByUser.size) {
+    const writer = db.bulkWriter();
+    const removals = Array.from(staleTokensByUser, ([userId, staleTokens]) =>
+      writer.update(db.collection('users').doc(userId), { fcmTokens: FieldValue.arrayRemove(...staleTokens) })
+        .catch((error) => console.warn('Stale push token cleanup failed.', sanitizedErrorContext(error)))
+    );
+    await Promise.all([...removals, writer.close()]);
   }
-
-  const cleanupBatch = db.batch();
-  for (const [userId, staleTokens] of staleTokensByUser) {
-    cleanupBatch.update(db.collection('users').doc(userId), {
-      fcmTokens: FieldValue.arrayRemove(...staleTokens),
-    });
-  }
-  await cleanupBatch.commit();
+  return delivery;
 }
