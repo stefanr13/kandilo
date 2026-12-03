@@ -43,7 +43,7 @@ See `docs/QA_WEB_FIREBASE.md` for the web frontend and Firebase-facing QA standa
 
 CI validation is defined in `.github/workflows/ci.yml` and runs the high/critical dependency audit, static Stripe/tax receipt production-readiness gate, typecheck/unit, Firebase rules emulator, Cloud Functions emulator, and build gates on pull requests and pushes to `main`.
 
-Two scoped dependency overrides keep Firebase's Node Firestore transport and the deployment CLI's FTP proxy loader on patched releases: `@firebase/firestore` uses `@grpc/grpc-js` 1.14.5, and `get-uri` uses `basic-ftp` 6.2.1. Remove these overrides when the corresponding upstream dependency ranges include patched versions. The FTP update also rejects separate transfer hosts by default.
+Dependency overrides keep Firebase's Node Firestore transport (`@grpc/grpc-js`), the deployment CLI's FTP proxy loader (`basic-ftp`), and the native and deployment tools' archive handling (`tar`) on patched releases. Remove each override when its upstream dependency ranges include a patched version.
 
 To configure GitHub branch protection for `main`, run `npm run github:protect-main` with `GITHUB_TOKEN` and `GITHUB_REPOSITORY=owner/repo`. The required status check is `Web, Firebase, and Functions`.
 
@@ -68,7 +68,7 @@ Native release notes:
 - Native Firebase config files are expected locally at `ios/App/App/GoogleService-Info.plist` and `android/app/google-services.json`
 - Android release signing is prewired through `android/keystore.properties` or `KANDILO_UPLOAD_*` environment variables
 - Check current hosted native return-link file and local derivation readiness without writing files: `npm run configure:native-links -- --status`
-- Native HTTPS return files can derive the Apple Team ID from Xcode `DEVELOPMENT_TEAM` and the Android release SHA-256 from that same signing config with `npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore`; use `--apple-team-id` and repeated `--android-sha256` values instead when the store identifiers are managed elsewhere
+- For Google Play HTTPS return links, pass the **app signing key certificate** SHA-256 from Play Console with `--android-sha256`. Use `--apple-team-id` or derive the Apple Team ID from Xcode with `--apple-from-xcode-project`. For directly distributed APKs signed with the local release keystore, run `npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore`.
 
 Capacitor uses the built web app from `dist`, so run `npm run build` or `npm run cap:sync` before opening native projects.
 

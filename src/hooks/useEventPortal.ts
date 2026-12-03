@@ -19,6 +19,7 @@ export interface EventPortalData {
   announcements: EventAnnouncement[];
   loading: boolean;
   error: string;
+  lastUpdatedAt?: number;
 }
 
 const EMPTY: EventPortalData = {
@@ -30,12 +31,12 @@ type PublicContent = { portal: PublicRow | null } & Partial<Record<
   'ticketTiers' | 'scheduleItems' | 'performers' | 'menuItems' | 'campaigns' | 'announcements', PublicRow[]>>;
 const snapshot = (data: PublicRow) => ({ id: data.id, data: () => data });
 
-export function useEventPortal(slug: string | null): EventPortalData {
-  const [state, setState] = useState({ slug, data: EMPTY });
+export function useEventPortal(slug: string | null, userId: string | null): EventPortalData {
+  const [state, setState] = useState({ slug, userId, data: EMPTY });
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
-    setState({ slug, data: EMPTY });
+    setState({ slug, userId, data: EMPTY });
     const refresh = async () => {
       try {
         if (!slug) throw new Error('Event link is not valid.');
@@ -48,18 +49,22 @@ export function useEventPortal(slug: string | null): EventPortalData {
           menuItems: (content.menuItems ?? []).map((row) => mapEventMenuItem(snapshot(row))).sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)),
           campaigns: (content.campaigns ?? []).map((row) => mapEventCampaign(snapshot(row))),
           announcements: (content.announcements ?? []).map((row) => mapEventAnnouncement(snapshot(row))),
-          loading: false, error: '',
+          loading: false, error: '', lastUpdatedAt: Date.now(),
         };
-        if (!stopped) setState({ slug, data });
+        if (!stopped) setState({ slug, userId, data });
       } catch (error) {
         console.error('Failed to load public event:', error);
-        if (!stopped) setState({ slug, data: { ...EMPTY, loading: false, error: 'Unable to load this event right now. Please try again.' } });
+        const code = (error as { code?: string } | null)?.code;
+        const revoked = ['functions/permission-denied', 'functions/unauthenticated', 'functions/not-found', 'functions/failed-precondition'].includes(code ?? '');
+        if (!stopped) setState((current) => ({
+          slug, userId, data: { ...(revoked ? EMPTY : current.data), loading: false, error: 'Unable to refresh this event right now.' },
+        }));
       } finally {
         if (!stopped && slug) timer = setTimeout(refresh, 30_000);
       }
     };
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [slug]);
-  return state.slug === slug ? state.data : EMPTY;
+  }, [slug, userId]);
+  return state.slug === slug && state.userId === userId ? state.data : EMPTY;
 }

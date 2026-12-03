@@ -26,6 +26,15 @@ const render = (appearance = DEFAULT_EVENT_APPEARANCE) => renderToStaticMarkup(c
   slug: 'festival', preview: true, data: { ...data, portal: { ...data.portal!, appearance } },
 }));
 
+it('keeps admission visible with the last update time after a background refresh fails', () => {
+  const html = renderToStaticMarkup(createElement(EventPortalView, {
+    slug: 'festival', preview: true, data: { ...data, lastUpdatedAt: Date.now() - 30_000, error: 'Unable to refresh this event right now.' },
+  }));
+  expect(html).toContain('Showing details last updated');
+  expect(html).toContain('id="tickets"');
+  expect(html).not.toContain('Event unavailable');
+});
+
 it('applies saved design, labels and image position without interpreting custom text as markup', () => {
   const html = render({ ...DEFAULT_EVENT_APPEARANCE, accentColor: '#245c43', logoURL: 'https://example.com/logo.png', logoAlt: 'Parish crest', imagePositionX: 25, imagePositionY: 80, textAlign: 'center', headingFont: 'classic', ticketLabel: 'Get admission' });
   expect(html).toContain('--event-accent:#245c43');

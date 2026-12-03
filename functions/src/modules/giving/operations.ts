@@ -2262,8 +2262,20 @@ async function prepareAnnualTaxReceiptsForChurch(
   result.donorCount = entries.length;
   result.truncated = sourceTruncated;
 
+  const cursorRef = db.collection('churches').doc(churchId).collection('annualReceiptPreparation').doc(String(year));
+  let startIndex = 0;
+  if (entries.length > SCHEDULED_ANNUAL_DONOR_LIMIT_PER_CHURCH) {
+    const lastDonor = (await cursorRef.get()).get('lastDonorId');
+    entries.sort((left, right) => left.userId < right.userId ? -1 : left.userId > right.userId ? 1 : 0);
+    if (typeof lastDonor === 'string') {
+      startIndex = Math.max(0, entries.findIndex((entry) => entry.userId > lastDonor));
+    }
+  }
+
   let attemptedCount = 0;
-  for (const entry of entries) {
+  let lastAttemptedDonor = '';
+  for (let offset = 0; offset < entries.length; offset += 1) {
+    const entry = entries[(startIndex + offset) % entries.length];
     if (entry.hasMixedCurrency) {
       result.skippedMixedCurrencyCount += 1;
       continue;
@@ -2282,6 +2294,7 @@ async function prepareAnnualTaxReceiptsForChurch(
     }
 
     attemptedCount += 1;
+    lastAttemptedDonor = entry.userId;
     try {
       const receipt = await issueAnnualTaxReceiptForDonor(
         churchId,
@@ -2324,6 +2337,9 @@ async function prepareAnnualTaxReceiptsForChurch(
     }
   }
 
+  if (result.skippedLimitCount > 0) {
+    await cursorRef.set({ lastDonorId: lastAttemptedDonor });
+  }
   return result;
 }
 
@@ -3145,7 +3161,8 @@ function markTaxReceiptReviewRequiredInTransaction(
   }
 
   const receipt = receiptSnap.data() ?? {};
-  if (optionalTrimmedString(receipt.status, 20) === 'voided') {
+  if (receipt.status === 'voided'
+    || (receipt.status === 'error' && receipt.correctionRequired === true && receipt.correctionReason === reasonCode)) {
     return false;
   }
 
@@ -3284,7 +3301,8 @@ function updateSingleGivingVoidedByReceiptRefundStateInTransaction(
     return;
   }
   const givingDoc = refundDetails.givingDocs.find((doc) => doc.id === givingId);
-  if (!givingDoc?.snap.exists) {
+  if (!givingDoc?.snap.exists || (givingDoc.data.taxReceiptStatus === 'voided'
+    && givingDoc.data.taxReceiptVoidReason === reasonCode && !givingDoc.data.taxReceiptCorrectionRequired)) {
     return;
   }
 
@@ -3313,7 +3331,8 @@ function updateSingleGivingReviewRequiredByReceiptRefundStateInTransaction(
     return;
   }
   const givingDoc = refundDetails.givingDocs.find((doc) => doc.id === givingId);
-  if (!givingDoc?.snap.exists) {
+  if (!givingDoc?.snap.exists || (givingDoc.data.taxReceiptStatus === 'error'
+    && givingDoc.data.taxReceiptCorrectionRequired === true && givingDoc.data.taxReceiptCorrectionReason === reasonCode)) {
     return;
   }
 
@@ -3391,7 +3410,8 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
   receiptSnap: FirebaseFirestore.DocumentSnapshot,
   receipt: Record<string, unknown>,
   refundDetails: ReceiptCoveredGivingRefundDetails,
-  now: FirebaseFirestore.FieldValue
+  now: FirebaseFirestore.FieldValue,
+  actorUid = 'system'
 ): ReceiptCoveredGivingRefundState {
   const summaryPrivacyOverrides = annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(
     receipt,
@@ -3403,7 +3423,7 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
       receiptRef,
       receiptSnap,
       STRIPE_FULL_REFUND_VOID_REASON,
-      'system',
+      actorUid,
       now,
       summaryPrivacyOverrides
     );
@@ -3426,7 +3446,7 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
       receiptRef,
       receiptSnap,
       STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-      'system',
+      actorUid,
       now,
       summaryPrivacyOverrides
     );
@@ -3443,147 +3463,47 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
   return 'none';
 }
 
-export async function markSingleTaxReceiptForGivingReview(
-  givingRef: FirebaseFirestore.DocumentReference,
-  reasonCode: string,
-  actorUid: string
+// A retry can follow a later refund or a manual correction. Read the current
+// giving and receipt together before deciding what is still due.
+export async function reconcileRefundedGivingReceipts(
+  givingRef: FirebaseFirestore.DocumentReference
 ): Promise<void> {
   await db.runTransaction(async (tx) => {
     const givingSnap = await tx.get(givingRef);
-    if (!givingSnap.exists) {
-      return;
-    }
-
-    const giving = givingSnap.data() ?? {};
-    const receiptId =
-      optionalTrimmedString(giving.taxReceiptId, 128)
+    if (!givingSnap.exists) return;
+    const giving = givingSnap.data()!;
+    const receiptId = optionalTrimmedString(giving.taxReceiptId, 128)
       || (TAX_RECEIPT_ID_PATTERN.test(givingRef.id) ? givingRef.id : '');
-    if (!receiptId) {
-      return;
-    }
-
-    const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId);
-    const receiptSnap = await tx.get(receiptRef);
-    if (!markTaxReceiptReviewRequiredInTransaction(
-      tx,
-      receiptRef,
-      receiptSnap,
-      reasonCode,
-      actorUid,
-      FieldValue.serverTimestamp()
-    )) {
-      return;
-    }
-
-    tx.update(givingRef, {
-      taxReceiptStatus: 'error',
-      taxReceiptError: reasonCode,
-      taxReceiptCorrectionRequired: true,
-      taxReceiptCorrectionReason: reasonCode,
-      taxReceiptCorrectionMarkedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  });
-}
-
-export async function voidSingleTaxReceiptForGiving(
-  givingRef: FirebaseFirestore.DocumentReference,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  await db.runTransaction(async (tx) => {
-    const givingSnap = await tx.get(givingRef);
-    if (!givingSnap.exists) {
-      return;
-    }
-
-    const giving = givingSnap.data() ?? {};
-    const receiptId =
-      optionalTrimmedString(giving.taxReceiptId, 128)
-      || (TAX_RECEIPT_ID_PATTERN.test(givingRef.id) ? givingRef.id : '');
+    const receiptRef = receiptId ? db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId) : null;
+    const receiptSnap = receiptRef ? await tx.get(receiptRef) : null;
     const now = FieldValue.serverTimestamp();
-    let receiptExists = false;
-    if (receiptId) {
-      const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId);
-      const receiptSnap = await tx.get(receiptRef);
-      receiptExists = receiptSnap.exists;
-      voidTaxReceiptInTransaction(tx, receiptRef, receiptSnap, reasonCode, actorUid, now);
-    }
-
-    const currentReceiptStatus = optionalTrimmedString(giving.taxReceiptStatus, 20);
-    const shouldMarkGivingVoided =
-      receiptExists
-      || Boolean(optionalTrimmedString(giving.taxReceiptId, 128))
-      || ['issued', 'sent', 'error', 'voided'].includes(currentReceiptStatus);
-    if (!shouldMarkGivingVoided) {
-      return;
-    }
-
-    tx.update(givingRef, {
-      taxReceiptStatus: 'voided',
-      taxReceiptVoidReason: reasonCode,
-      taxReceiptVoidedAt: now,
-      taxReceiptCorrectionRequired: FieldValue.delete(),
-      taxReceiptCorrectionReason: FieldValue.delete(),
-      taxReceiptCorrectionMarkedAt: FieldValue.delete(),
-      taxReceiptError: FieldValue.delete(),
-      taxReceiptEmailError: FieldValue.delete(),
-      updatedAt: now,
-    });
-  });
-}
-
-export async function markAnnualTaxReceiptsForGivingReview(
-  givingId: string,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  const annualReceipts = await db
-    .collection(TAX_RECEIPTS_COLLECTION)
-    .where('givingIds', 'array-contains', givingId)
-    .get();
-
-  for (const receiptDoc of annualReceipts.docs) {
-    await db.runTransaction(async (tx) => {
-      const receiptSnap = await tx.get(receiptDoc.ref);
-      const receipt = receiptSnap.data() ?? {};
-      const refundDetails = await receiptCoveredGivingRefundDetails(receipt, tx);
-      markTaxReceiptReviewRequiredInTransaction(
-        tx,
-        receiptDoc.ref,
-        receiptSnap,
-        reasonCode,
-        actorUid,
-        FieldValue.serverTimestamp(),
-        annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(receipt, refundDetails.givingDocs)
+    const refundDetails: ReceiptCoveredGivingRefundDetails = {
+      state: isFullyRefundedGiving(giving) ? 'full'
+        : isPartiallyRefundedGiving(giving) ? 'partial' : 'none',
+      givingDocs: [{ id: givingRef.id, ref: givingRef, snap: givingSnap, data: giving }],
+    };
+    if (receiptRef && receiptSnap?.exists) {
+      applyReceiptCoveredGivingRefundStateInTransaction(
+        tx, receiptRef, receiptSnap, { kind: 'single', givingId: givingRef.id, ...receiptSnap.data() }, refundDetails, now, 'stripe'
       );
-    });
-  }
-}
+    } else if (refundDetails.state === 'full' && (giving.taxReceiptId
+      || ['issued', 'sent', 'error'].includes(giving.taxReceiptStatus))) {
+      updateSingleGivingVoidedByReceiptRefundStateInTransaction(
+        tx, { kind: 'single', givingId: givingRef.id }, refundDetails, STRIPE_FULL_REFUND_VOID_REASON, now
+      );
+    }
+  });
 
-export async function voidAnnualTaxReceiptsForGiving(
-  givingId: string,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  const annualReceipts = await db
-    .collection(TAX_RECEIPTS_COLLECTION)
-    .where('givingIds', 'array-contains', givingId)
-    .get();
-
+  const annualReceipts = await db.collection(TAX_RECEIPTS_COLLECTION)
+    .where('givingIds', 'array-contains', givingRef.id).get();
   for (const receiptDoc of annualReceipts.docs) {
     await db.runTransaction(async (tx) => {
       const receiptSnap = await tx.get(receiptDoc.ref);
-      const receipt = receiptSnap.data() ?? {};
+      if (!receiptSnap.exists) return;
+      const receipt = receiptSnap.data()!;
       const refundDetails = await receiptCoveredGivingRefundDetails(receipt, tx);
-      voidTaxReceiptInTransaction(
-        tx,
-        receiptDoc.ref,
-        receiptSnap,
-        reasonCode,
-        actorUid,
-        FieldValue.serverTimestamp(),
-        annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(receipt, refundDetails.givingDocs)
+      applyReceiptCoveredGivingRefundStateInTransaction(
+        tx, receiptDoc.ref, receiptSnap, receipt, refundDetails, FieldValue.serverTimestamp(), 'stripe'
       );
     });
   }

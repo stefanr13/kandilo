@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useEventPortal, type EventPortalData } from '../../hooks/useEventPortal';
 import { getEventFoodOrder, submitEventFoodOrder, type CustomerFoodOrder } from '../../lib/api/eventPlatform';
-import { completeFoodOrderRequest, foodOrderRequest, lastFoodOrderRequest } from '../../lib/eventPlatform/foodOrderSession';
+import { completeFoodOrderRequest, foodOrderRequest, lastFoodOrderRequest, restoreFoodOrderRequest } from '../../lib/eventPlatform/foodOrderSession';
 import type {
   EventMenuItem,
   EventPerformer,
@@ -26,6 +26,7 @@ import type {
 interface EventPortalScreenProps {
   slug: string;
   currentUser?: User | null;
+  authPending?: boolean;
   onBackToChurch?: () => void;
   showBackToChurch?: boolean;
 }
@@ -208,11 +209,12 @@ function AnnouncementStrip({ announcements }: { announcements: EventAnnouncement
 }
 
 export default function EventPortalScreen(props: EventPortalScreenProps) {
-  const data = useEventPortal(props.slug);
-  return <EventPortalView key={props.slug} {...props} data={data} />;
+  const userId = props.currentUser?.uid ?? null;
+  const data = useEventPortal(props.slug, userId);
+  return <EventPortalView key={JSON.stringify([props.slug, userId, Boolean(data.portal)])} {...props} data={data} />;
 }
 
-export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false, currentUser, data, preview = false }:
+export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false, currentUser, authPending = false, data, preview = false }:
   EventPortalScreenProps & { data: EventPortalData; preview?: boolean }) {
   const { portal, ticketTiers, scheduleItems, performers, menuItems, campaigns, announcements, loading, error } = data;
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
@@ -227,39 +229,42 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const [orderMessage, setOrderMessage] = useState('');
   const [lastOrderCode, setLastOrderCode] = useState('');
-  const [receiptRequestId, setReceiptRequestId] = useState(() => lastFoodOrderRequest(slug)?.requestId ?? '');
+  const receiptScope = JSON.stringify([slug, currentUser?.uid ?? null]);
+  const hasPortal = Boolean(portal);
+  const [receiptRequestId, setReceiptRequestId] = useState('');
   const [customerOrder, setCustomerOrder] = useState<CustomerFoodOrder | null>(null);
-  const confirmOrder = useCallback((eventId: string, requestId: string, order: CustomerFoodOrder) => {
+  const confirmOrder = useCallback((requestId: string, order: CustomerFoodOrder) => {
     setCustomerOrder(order);
-    if (lastFoodOrderRequest(eventId)?.requestId === requestId && !lastFoodOrderRequest(eventId)?.complete) {
-      completeFoodOrderRequest(eventId, requestId);
+    const previous = lastFoodOrderRequest(receiptScope);
+    if (previous?.requestId === requestId && !previous.complete) {
+      completeFoodOrderRequest(receiptScope, requestId);
       setMenuQuantities({});
       setOrderForm({ customerName: '', customerEmail: '', customerPhone: '', specialInstructions: '' });
       setLastOrderCode(order.orderCode);
       setOrderMessage(`Order ${order.orderCode} was received. Check its status below.`);
     }
-  }, []);
+  }, [receiptScope]);
   useEffect(() => {
-    setReceiptRequestId(lastFoodOrderRequest(slug)?.requestId ?? '');
+    setReceiptRequestId(preview || authPending || !hasPortal ? '' : restoreFoodOrderRequest(slug, receiptScope)?.requestId ?? '');
     setCustomerOrder(null);
     setMenuQuantities({});
     setOrderMessage('');
     setLastOrderCode('');
-  }, [slug]);
+  }, [slug, receiptScope, hasPortal, preview, authPending]);
   useEffect(() => {
-    if (preview || !receiptRequestId) return;
+    if (preview || !hasPortal || !receiptRequestId) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
         const { order } = await getEventFoodOrder(slug, receiptRequestId);
-        if (!stopped && order) confirmOrder(slug, receiptRequestId, order);
+        if (!stopped && order) confirmOrder(receiptRequestId, order);
       } catch (error) { console.warn('Order status is temporarily unavailable:', error); }
       finally { if (!stopped) timer = setTimeout(refresh, 15_000); }
     };
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [slug, receiptRequestId, confirmOrder, preview]);
+  }, [slug, hasPortal, receiptRequestId, confirmOrder, preview]);
   const selectedScheduleItem =
     scheduleItems.find((item) => item.id === selectedScheduleId)
     ?? scheduleItems.find((item) => scheduleState(item, new Date()) === 'now')
@@ -297,7 +302,7 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
   };
 
   const submitFoodOrder = async () => {
-    if (preview || !portal || !portal.foodOrderingEnabled || orderSubmitting || cartItems.length === 0) {
+    if (preview || authPending || !portal || !portal.foodOrderingEnabled || orderSubmitting || cartItems.length === 0) {
       return;
     }
     if (!orderForm.customerName.trim() || (!orderForm.customerEmail.trim() && !orderForm.customerPhone.trim())) {
@@ -321,10 +326,10 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
           quantity: entry.quantity,
         })).sort((a, b) => a.menuItemId.localeCompare(b.menuItemId)),
       };
-      requestId = foodOrderRequest(portal.id);
+      requestId = foodOrderRequest(receiptScope);
       setReceiptRequestId(requestId);
       const result = await submitEventFoodOrder({ ...input, requestId });
-      confirmOrder(portal.id, requestId, result);
+      confirmOrder(requestId, result);
       setLastOrderCode(result.orderCode);
       setOrderMessage(
         result.paymentStatus === 'pay_at_pickup' && result.status !== 'cancelled'
@@ -336,7 +341,7 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
       if (requestId) {
         const recovered = await getEventFoodOrder(portal.id, requestId).catch(() => null);
         if (recovered?.order) {
-          confirmOrder(portal.id, requestId, recovered.order);
+          confirmOrder(requestId, recovered.order);
           return;
         }
       }
@@ -356,7 +361,7 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
     );
   }
 
-  if (error || !portal) {
+  if (!portal) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50 p-8 text-center">
         <div>
@@ -474,7 +479,7 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
                   <button
                     type="button"
                     onClick={() => void submitFoodOrder()}
-                    disabled={preview || orderSubmitting || cartItems.length === 0}
+                    disabled={preview || authPending || orderSubmitting || cartItems.length === 0}
                     className="mt-4 flex h-12 w-full items-center justify-center rounded-xl event-primary-button px-4 text-[10px] font-black uppercase tracking-widest text-white disabled:bg-gray-200"
                   >
                     {orderSubmitting ? 'Sending order' : 'Submit pickup order'}
@@ -527,6 +532,9 @@ export function EventPortalView({ slug, onBackToChurch, showBackToChurch = false
   };
   return <div className="festival-page min-h-screen" data-corners={appearance.cornerStyle} style={eventAppearanceStyle(appearance)}>
     <EventHero portal={portal} onBackToChurch={onBackToChurch} showBackToChurch={showBackToChurch} />
+    {error && data.lastUpdatedAt && <p role="status" className="mx-auto max-w-5xl px-6 py-3 text-sm">
+      {error} Showing details last updated {new Date(data.lastUpdatedAt).toLocaleString()}.
+    </p>}
     <AnnouncementStrip announcements={announcements} />
     <main className={`festival-main festival-main--${appearance.layout}`}>
       {appearance.sectionOrder.map((section) => <Fragment key={section}>{sections[section]}</Fragment>)}

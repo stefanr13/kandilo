@@ -218,13 +218,13 @@ The repo includes the well-known files, entitlements, custom URL scheme, and URL
 
 ```bash
 npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99
-# Or, when Xcode has the Apple team selected and android/keystore.properties or KANDILO_UPLOAD_* points at the release signing key:
+# For directly distributed APKs, when the local keystore signs the installed APK and Xcode has the Apple team selected:
 npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore
-# Or, when only Android can be derived from local release signing config:
+# For those same APKs, when the Apple Team ID is supplied separately:
 npm run configure:native-links -- --apple-team-id TEAMID1234 --android-from-release-keystore
 ```
 
-Use the real 10-character Apple Team ID for `com.kandilo.app` and the full 32-byte Android release signing SHA-256 fingerprint. The helper rewrites both hosted well-known files, refuses the known Android debug keystore fingerprint, supports repeating `--android-sha256` if there are multiple release signing certificates, can derive the Apple Team ID from the iOS Xcode project `DEVELOPMENT_TEAM`, and can derive the Android fingerprint from the same release keystore config used by Gradle without putting keystore passwords in the `keytool` command arguments. `npm run check:stripe-production` warns until both files are final; the guarded deploy helper treats this as deploy-blocking through `--strict-native-links`.
+Use the real 10-character Apple Team ID for `com.kandilo.app`. For Google Play releases, copy the full SHA-256 fingerprint under **App signing key certificate** in Play Console. The upload certificate authenticates uploads to Play and can differ from the certificate on users’ devices. Repeat `--android-sha256` for each certificate used on distributed releases. The helper rewrites both hosted well-known files and refuses the known Android debug keystore fingerprint. `npm run check:stripe-production` warns until both files are final. The guarded deploy helper enforces this through `--strict-native-links`.
 
 Deploy hosting after updating these files. This is needed for HTTPS invite links and payment return links to open the native app reliably.
 

@@ -187,7 +187,7 @@ describe('GivingScreen receipt safeguards', () => {
     );
 
     expect(source).toContain('const [activeChurchTaxReceiptState, setActiveChurchTaxReceiptState]');
-    expect(churchReceiptStateSource).toContain('const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);');
+    expect(churchReceiptStateSource).toContain("const receiptState = church?.receiptIssuanceState ?? 'disabled';");
     expect(churchReceiptStateSource).toContain("setActiveChurchTaxReceiptState(church?.isActive === true ? receiptState : 'disabled');");
     expect(source).toContain("const TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE = 'tax_receipt_unsupported_jurisdiction';");
     expect(source).toContain('const recordUnsupportedJurisdiction =');

@@ -76,7 +76,7 @@ export default function App() {
     return (
       <ErrorBoundary language={language}>
         <Suspense fallback={<AppLoadingScreen variant="page" />}>
-          <EventPortalScreen slug={publicEventRoute.slug} currentUser={user} />
+          <EventPortalScreen slug={publicEventRoute.slug} currentUser={user} authPending={authLoading && !user} />
         </Suspense>
       </ErrorBoundary>
     );

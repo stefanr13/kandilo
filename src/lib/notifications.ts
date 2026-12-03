@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
+import { configuredWebPushKey } from './webPush';
 import { auth } from './firebase/auth';
 import { getMessagingInstance } from './firebase/messaging';
 import { addFcmToken } from './db/profile';
@@ -73,13 +74,13 @@ export async function requestNotificationPermission(uid: string, prompt = true):
     }).finally(() => { nativeRegistration = null; });
     return nativeRegistration;
   }
-  if (!('Notification' in window)) return false;
+  const vapidKey = configuredWebPushKey();
+  if (!vapidKey) return false;
   const permission = Notification.permission === 'default' && prompt
     ? await Notification.requestPermission() : Notification.permission;
   if (permission !== 'granted' || auth.currentUser?.uid !== uid) return false;
-  const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
   const messaging = await getMessagingInstance();
-  if (!vapidKey || !messaging) throw new Error('Notifications are not configured for this browser.');
+  if (!messaging) throw new Error('Notifications are not configured for this browser.');
   const { getToken, onMessage } = await import('firebase/messaging');
   const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
   const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: registration });

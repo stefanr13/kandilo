@@ -36,6 +36,7 @@ const REPLAY_PROTECTED_FUNCTIONS = new Set([
   'updateEventFoodOrderStatus',
   'updateChurchAsSuperAdmin',
   'updateChurchPaymentSettingsAsSuperAdmin',
+  'uploadParishAsset',
   'upsertEventMenuItem',
   'upsertEventTicketTier',
   'upsertEventCampaign',

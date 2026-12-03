@@ -176,7 +176,7 @@ export default function MissionControlAnalyticsTab({
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-700/30 rounded-xl px-4 py-3">
                   <div className="flex items-center gap-2">
                     <DollarSign size={14} className="text-emerald-400" />
-                    <span className="text-xs font-black text-gray-300">Total Donations</span>
+                    <span className="text-xs font-black text-gray-300">Net Donations</span>
                   </div>
                   <span className="text-sm font-black text-emerald-400">
                     {formatDonationTotals([church])}

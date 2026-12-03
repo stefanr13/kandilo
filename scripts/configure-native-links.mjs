@@ -21,9 +21,9 @@ Options:
   --apple-from-xcode-project
                             Derive the Apple Team ID from the iOS Xcode project signing settings.
   --xcode-project <path>   Path to project.pbxproj when deriving the Apple Team ID. Defaults to ios/App/App.xcodeproj/project.pbxproj.
-  --android-sha256 <fp>    Android release signing SHA-256 fingerprint for ${expectedNativePackageId}. Repeat for multiple release certificates.
+  --android-sha256 <fp>    SHA-256 of the certificate signing installed releases of ${expectedNativePackageId}. For Google Play, use the App signing key certificate in Play Console. Repeat for multiple certificates.
   --android-from-release-keystore
-                            Derive the Android SHA-256 from android/keystore.properties or KANDILO_UPLOAD_* env vars.
+                            For directly distributed APKs signed by the local keystore, derive the SHA-256 from android/keystore.properties or KANDILO_UPLOAD_* env vars.
   --android-keystore-properties <path>
                             Path to release keystore properties when deriving the fingerprint. Defaults to android/keystore.properties.
   --dry-run               Validate and print the target files without writing them.
@@ -531,7 +531,7 @@ export function main(args = process.argv.slice(2), { rootDir = process.cwd(), st
       stdout.write(`- Checked-in Android app links: ${status.checkedInAndroidAppLinks}\n`);
       stdout.write(`- Apple Team ID derivation: ${status.derivation.appleStatus}\n`);
       stdout.write(`- Android release signing derivation: ${status.derivation.androidStatus}\n`);
-      stdout.write('Run npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore when both derivation inputs are ready, or pass explicit final identifiers.\n');
+      stdout.write('Run npm run configure:native-links with --android-sha256 and the App signing key certificate from Play Console for Google Play releases. For directly distributed APKs signed by the local keystore, use --android-from-release-keystore. Supply --apple-team-id or --apple-from-xcode-project for iOS.\n');
       return 0;
     }
 

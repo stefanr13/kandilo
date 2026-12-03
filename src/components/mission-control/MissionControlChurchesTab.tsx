@@ -142,7 +142,7 @@ export default function MissionControlChurchesTab({
                   {
                     icon: DollarSign,
                     value: formatDonationTotals([church]),
-                    label: 'Raised',
+                    label: 'Net raised',
                   },
                   { icon: Calendar, value: church.eventCount, label: 'Events' },
                   { icon: Newspaper, value: church.newsletterCount, label: 'Bulletins' },

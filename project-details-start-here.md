@@ -1046,13 +1046,13 @@ npm run check:firebase-live
 # Read-only native HTTPS return-link status before final store identifiers are available
 npm run configure:native-links -- --status
 
-# Validate and write hosted Apple/Android app-link files once final store identifiers exist
+# For Google Play, use the SHA-256 from the App signing key certificate in Play Console
 npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99
 
-# Or derive Apple Team ID from Xcode and Android SHA-256 from release signing config
+# For directly distributed APKs signed by the local keystore, derive the Apple Team ID from Xcode
 npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore
 
-# Or derive only Android SHA-256 from android/keystore.properties / KANDILO_UPLOAD_* release signing config
+# For those same APKs, the Apple Team ID can also be supplied explicitly
 npm run configure:native-links -- --apple-team-id TEAMID1234 --android-from-release-keystore
 
 # Print the exact live Stripe webhook endpoint setup plan, or guarded-create it from a private shell

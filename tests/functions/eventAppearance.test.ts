@@ -28,6 +28,38 @@ beforeEach(async () => {
 });
 afterAll(() => deleteApp(app));
 describe('festival appearance operations', () => {
+  it('checks the current parish, parent and role for artwork and post attachments', async () => {
+    const content = Buffer.from('RIFFxxxxWEBP', 'ascii').toString('base64');
+    const artwork = { churchId, parentId: eventId, kind: 'eventGraphic', contentType: 'image/webp', content };
+    await ref.update({ status: 'draft' });
+    await expect(call('uploadParishAsset', artwork, 'appearance-member')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(call('uploadParishAsset', { ...artwork, contentType: 'image/svg+xml' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    const first = await call('uploadParishAsset', artwork);
+    const second = await call('uploadParishAsset', artwork);
+    expect(first.fileName).not.toBe(second.fileName);
+    expect(new URL(first.url).hostname).toMatch(/^(127\.0\.0\.1|localhost)$/);
+    expect(first.url).toContain(encodeURIComponent('event-graphics/' + eventId + '/'));
+    const image = await fetch(first.url);
+    expect(image.status).toBe(200);
+    expect(Buffer.from(await image.arrayBuffer()).toString('base64')).toBe(content);
+    expect(await call('readParishAsset', { ...artwork, fileName: first.fileName })).toMatchObject({ content });
+    await ref.update({ status: 'archived' });
+    await expect(call('uploadParishAsset', artwork)).rejects.toMatchObject({ code: 'FAILED_PRECONDITION' });
+    const post = { churchId, parentId: 'weekly', kind: 'postAttachment', fileName: 'bulletin.pdf',
+      contentType: 'application/pdf', content: Buffer.from('%PDF-1.7 parish bulletin').toString('base64') };
+    await expect(call('uploadParishAsset', post)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const parent = db.doc(`churches/${churchId}/posts/weekly`);
+    await parent.set({ status: 'draft' });
+    await call('uploadParishAsset', post);
+    await expect(call('readParishAsset', post, 'appearance-member')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(call('readParishAsset', post)).resolves.toMatchObject({ content: post.content });
+    await parent.update({ status: 'published' });
+    await expect(call('readParishAsset', post, 'appearance-member')).resolves.toMatchObject({ content: post.content });
+    await expect(call('readParishAsset', post, 'outsider')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await db.doc(`churches/${churchId}`).update({ isActive: false });
+    await expect(call('readParishAsset', post, 'appearance-member')).rejects.toMatchObject({ code: 'FAILED_PRECONDITION' });
+  });
+
   it('saves only presentation fields and projects the safe design publicly', async () => {
     expect(await save()).toEqual({ success: true, revision: 1 });
     expect((await ref.get()).data()).toMatchObject({ status: 'published', ticketsEnabled: true, setupChecklist: { payments: true }, appearanceRevision: 1 });

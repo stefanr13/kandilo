@@ -75,7 +75,6 @@ import {
 } from '../lib/db/profile';
 import {
   donationCurrencyForChurchCountry,
-  getTaxReceiptIssuanceState,
   type DonationCurrency,
   type TaxReceiptIssuanceState,
 } from '../domain/church';
@@ -369,7 +368,7 @@ export default function GivingScreen({
     }
 
     return subscribeToChurch(activeChurchId, (church) => {
-      const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);
+      const receiptState = church?.receiptIssuanceState ?? 'disabled';
       setActiveChurchTimezone(church?.timezone || 'UTC');
       setActiveChurchDonationCurrency(donationCurrencyForChurchCountry(church?.country));
       setActiveChurchTaxReceiptState(church?.isActive === true ? receiptState : 'disabled');
@@ -401,7 +400,7 @@ export default function GivingScreen({
       if (canceled) {
         return;
       }
-      const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);
+      const receiptState = church?.receiptIssuanceState ?? 'disabled';
       setReceiptChurchStates((current) => ({
         ...current,
         [churchId]: {

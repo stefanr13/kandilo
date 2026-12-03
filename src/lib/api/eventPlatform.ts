@@ -35,6 +35,7 @@ export interface SaveEventPortalSetupInput {
 export interface UpsertEventMenuItemInput {
   eventId: string;
   menuItemId?: string;
+  previousInventory?: { inventoryMode: 'unlimited' | 'tracked'; quantityAvailable: number | null; soldOut: boolean };
   category: string;
   name: string;
   description: string;

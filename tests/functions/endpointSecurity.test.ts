@@ -18,9 +18,10 @@ const SUPER_ADMIN_ENDPOINTS = [
   'createChurchStripeConnectAccountAsSuperAdmin', 'createChurch', 'setChurchActiveState',
   'assignChurchMembershipAsSuperAdmin', 'updateChurchAsSuperAdmin', 'promoteSuperAdmin',
 ];
-const PREVERIFICATION_ENDPOINTS = ['listActiveChurches', 'sendEmailVerificationEmail', 'unregisterPushToken'];
+const PREVERIFICATION_ENDPOINTS = ['listActiveChurches', 'initializePublicChurchProfile', 'sendEmailVerificationEmail', 'unregisterPushToken'];
 const PROTECTED_ENDPOINTS = [
   ...SUPER_ADMIN_ENDPOINTS, ...PREVERIFICATION_ENDPOINTS,
+  'uploadParishAsset', 'readParishAsset',
   'faithAiChat', 'previewPostTranslations', 'generatePostContent',
   'saveEventPortalSetup', 'getEventDashboardMetrics', 'scanEventTicket',
   'upsertEventMenuItem', 'deleteEventMenuItem', 'updateEventFoodOrderStatus',

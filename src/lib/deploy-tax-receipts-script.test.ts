@@ -631,7 +631,7 @@ describe('tax receipt deploy helper', () => {
     expect(source).toContain('Run npm run configure:native-links -- --status');
     expect(source).toContain('Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99');
     expect(source).toContain('--apple-from-xcode-project');
-    expect(source).toContain('final App Store team ID and Play Store release signing fingerprint');
+    expect(source).toContain('final Apple Team ID and SHA-256 from the App signing key certificate in Play Console');
     expect(source).toContain('Manual Stripe/Firebase/native checks still required before live donations');
     expect(source).toContain('const normalizedFingerprint = fingerprint.trim().toUpperCase();');
     expect(source).toContain("const strictNativeLinks = readinessArgs.includes('--strict-native-links');");

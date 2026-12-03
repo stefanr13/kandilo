@@ -54,6 +54,46 @@ beforeEach(async () => {
 afterAll(() => deleteApp(app));
 
 describe('Event ticket purchases', () => {
+  it('uses the current event end for a purchased ticket at the gate and in the buyer account', async () => {
+    const result = await create();
+    await webhook(result.purchaseId);
+    const ticket = (await purchase(result.purchaseId)).purchase.tickets[0];
+    const oldEnd = Timestamp.fromMillis(Date.now() - 60_000);
+    await db.doc(`eventTickets/${ticket.id}`).update({ expiresAt: oldEnd });
+    await db.doc(`eventPortals/${eventId}`).update({ endsAt: oldEnd });
+    expect((await purchase(result.purchaseId)).purchase.tickets[0].status).toBe('expired');
+    expect(await call('scanEventTicket', { eventId, code: ticket.manualCode }, staff)).toMatchObject({ admitted: false, result: 'expired' });
+    await db.doc(`eventPortals/${eventId}`).update({ endsAt: Timestamp.fromMillis(Date.now() + 86_400_000) });
+    expect((await purchase(result.purchaseId)).purchase.tickets[0].status).toBe('paid');
+    expect(await call('scanEventTicket', { eventId, code: ticket.manualCode }, staff)).toMatchObject({ admitted: true });
+  });
+
+  it.each(['ended', 'unpublished', 'parish inactive'])('releases a reservation once if a delayed payment settles with admission closed (%s)', async (reason) => {
+    const result = await create();
+    await webhook(result.purchaseId, 'checkout.session.completed', { payment_status: 'unpaid' });
+    if (reason === 'ended') await db.doc(`eventPortals/${eventId}`).update({ endsAt: Timestamp.fromMillis(Date.now() - 5000) });
+    if (reason === 'unpublished') await db.doc(`eventPortals/${eventId}`).update({ status: 'draft' });
+    if (reason === 'parish inactive') await db.doc(`churches/${churchId}`).update({ isActive: false });
+    await webhook(result.purchaseId, 'checkout.session.async_payment_succeeded');
+    await webhook(result.purchaseId, 'checkout.session.async_payment_succeeded');
+    expect((await purchase(result.purchaseId)).purchase).toMatchObject({ status: 'payment_review_required', tickets: [] });
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 0 });
+    await webhook(result.purchaseId, 'charge.refunded', { amount_refunded: 500, refunded: true });
+    expect((await purchase(result.purchaseId)).purchase.status).toBe('refunded');
+  });
+
+  it('emails a verified nonmember buyer once and stops after a full refund', async () => {
+    const result = await create(2);
+    await webhook(result.purchaseId);
+    const announce = () => call('sendEventAnnouncement', { eventId, title: 'Gate update', body: 'Doors are open.', channels: ['email'] }, staff);
+    expect(await announce()).toMatchObject({ emailSent: true, emailRecipientCount: 2 });
+    await auth.updateUser(buyer.uid, { emailVerified: false });
+    expect(await announce()).toMatchObject({ emailSent: true, emailRecipientCount: 1 });
+    await auth.updateUser(buyer.uid, { emailVerified: true });
+    await webhook(result.purchaseId, 'charge.refunded', { amount_refunded: 1000, refunded: true });
+    expect(await announce()).toMatchObject({ emailSent: true, emailRecipientCount: 1 });
+  });
+
   it('resolves an ambiguous checkout request only for its owner, including authoritative absence', async () => {
     const requestId = randomUUID();
     expect((await call('getEventTicketPurchase', { eventId, requestId })).purchase).toBeNull();

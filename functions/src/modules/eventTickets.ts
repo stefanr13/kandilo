@@ -9,6 +9,7 @@ import { assertBoolean, assertIntegerInRange, assertNonEmptyString, callableData
 import { checkoutUrlIsSafe, getAppUrl, stripeConnectDestinationForChurch, stripeObjectId } from './giving/checkout-helpers';
 import { donationCurrencyForChurch } from './giving/helpers';
 import { SCHEDULE_REGION } from '../shared/regions';
+import { ticketHasExpired } from '../shared/eventAdmission';
 
 const PURCHASES = 'eventTicketPurchases';
 const INVENTORY = 'eventTicketInventory';
@@ -280,15 +281,18 @@ export const getEventTicketPurchase = onCall(appCheckCallableOptions, async (req
   const purchase = selected?.data();
   if (purchase && (purchase.userId !== request.auth!.uid || purchase.eventId !== id)) throw new HttpsError('permission-denied', 'This ticket purchase belongs to another account.');
   if (!purchase) return { purchase: null, purchases: summaries, nextCursor };
-  const tickets = await db.collection('eventTickets').where('purchaseId', '==', selected.id).get();
+  const [tickets, portal] = await Promise.all([
+    db.collection('eventTickets').where('purchaseId', '==', selected.id).get(),
+    db.collection('eventPortals').doc(id).get(),
+  ]);
   const privateTickets = tickets.empty ? [] : await db.getAll(...tickets.docs.map((doc) => db.collection('eventTicketPrivate').doc(doc.id)));
   return { purchase: { id: selected.id, eventId: id, tierName: purchase.tierName, quantity: purchase.quantity,
     totalCents: purchase.totalCents, currency: purchase.currency, status: purchase.status,
     checkoutUrl: checkoutResponse(selected.id, purchase).checkoutUrl,
     tickets: tickets.docs.map((doc, index) => {
       const ticket = doc.data();
-      const status = ['paid', 'checked_in'].includes(ticket.status) && ticket.expiresAt instanceof Timestamp
-        && ticket.expiresAt.toMillis() <= Date.now() ? 'expired' : ticket.status;
+      const status = ['paid', 'checked_in'].includes(ticket.status) && ticketHasExpired(ticket, portal.data()?.endsAt)
+        ? 'expired' : ticket.status;
       return { id: doc.id, status, scanCount: ticket.scanCount,
         manualCode: privateTickets[index]?.data()?.manualCode ?? '', qrToken: privateTickets[index]?.data()?.qrToken ?? '' };
     }),
@@ -367,9 +371,20 @@ export async function handleEventTicketStripeEvent(event: DocumentData): Promise
         if (object.payment_status !== 'paid') {
           if (ACTIVE_STATUSES.includes(purchase.status)) update.status = 'processing';
         } else if (!['completed', 'partially_refunded', 'refunded', 'payment_review_required'].includes(purchase.status)) {
+          const [eventSnap, churchSnap] = await tx.getAll(db.collection('eventPortals').doc(purchase.eventId),
+            db.collection('churches').doc(purchase.churchId));
+          const portal = eventSnap.data();
           if (!purchase.reservationActive || reserved < purchase.quantity) {
             update.status = 'payment_review_required';
             update.reviewReason = 'Payment completed after the inventory reservation was released.';
+          } else if (!portal || portal.churchId !== purchase.churchId || portal.slug !== purchase.eventId
+            || portal.status !== 'published' || portal.ticketsEnabled !== true || churchSnap.data()?.isActive !== true
+            || !(portal.endsAt instanceof Timestamp)
+            || portal.endsAt.toMillis() <= Date.now()) {
+            tx.update(inventoryRef, { reserved: reserved - purchase.quantity, updatedAt: now });
+            update.reservationActive = false;
+            update.status = 'payment_review_required';
+            update.reviewReason = 'Admission is closed. Review this payment for a refund.';
           } else {
             tx.update(inventoryRef, { reserved: reserved - purchase.quantity, sold: sold + purchase.quantity, updatedAt: now });
             issueTickets(tx, id, purchase);

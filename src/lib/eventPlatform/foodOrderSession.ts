@@ -15,6 +15,20 @@ function save(eventId: string, value: OrderRequest): void {
   try { sessionStorage.setItem(storageKey(eventId), JSON.stringify(value)); } catch { /* Keep this session usable. */ }
 }
 
+export function restoreFoodOrderRequest(eventId: string, scope: string): OrderRequest | null {
+  const scoped = lastFoodOrderRequest(scope);
+  if (scoped) return scoped;
+  // Older clients stored one receipt per event. Move it to this browser session's
+  // current account once, so an ambiguous order can still be recovered after upgrade.
+  const previous = lastFoodOrderRequest(eventId);
+  if (previous) {
+    save(scope, previous);
+    memory.delete(eventId);
+    try { sessionStorage.removeItem(storageKey(eventId)); } catch { /* Storage may be unavailable. */ }
+  }
+  return previous;
+}
+
 export function foodOrderRequest(eventId: string): string {
   const previous = lastFoodOrderRequest(eventId);
   // An ambiguous response must keep the same operation, even if a menu refresh

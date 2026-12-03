@@ -122,6 +122,7 @@ export interface ChurchDoc extends ChurchEditableFields {
 }
 
 export interface ChurchSummary extends ChurchEditableFields {
+  receiptIssuanceState?: TaxReceiptIssuanceState;
   id: string;
   location: string;
   isVerified: boolean;
@@ -430,6 +431,9 @@ export function mapChurchSummary(
 
   return {
     id,
+    receiptIssuanceState: data.receiptIssuanceState === 'ready' || data.receiptIssuanceState === 'missing_required_details'
+      || data.receiptIssuanceState === 'unsupported_jurisdiction' || data.receiptIssuanceState === 'eligibility_unconfirmed'
+      ? data.receiptIssuanceState : 'disabled',
     name: typeof data.name === 'string' ? data.name : '',
     location: buildChurchLocation({ city, state, legacyLocation }),
     imageURL: typeof data.imageURL === 'string' ? data.imageURL : '',

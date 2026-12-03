@@ -1,5 +1,4 @@
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { storage } from '../firebase/storage';
+import { callFunction } from '../api/client';
 
 export async function uploadEventGraphic(churchId: string, eventId: string, file: File, kind: 'banner' | 'logo'): Promise<string> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size === 0 || file.size > 10 * 1024 * 1024) {
@@ -23,10 +22,15 @@ export async function uploadEventGraphic(churchId: string, eventId: string, file
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Image could not be resized.')), 'image/webp', 0.88));
     if (!['image/webp', 'image/png'].includes(blob.type) || blob.size >= 5 * 1024 * 1024) throw new Error('The resized image is too large. Choose a smaller image.');
-    const extension = blob.type === 'image/webp' ? 'webp' : 'png';
-    const destination = ref(storage, `churches/${churchId}/event-graphics/${eventId}/${crypto.randomUUID()}.${extension}`);
-    await uploadBytes(destination, blob, { contentType: blob.type, cacheControl: 'public,max-age=86400',
-      customMetadata: { churchId, eventId } });
-    return getDownloadURL(destination);
+    const content = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(new Error('Could not read the resized image.'));
+      reader.readAsDataURL(blob);
+    });
+    const result = await callFunction<Record<string, string>, { url: string }>('uploadParishAsset', {
+      churchId, parentId: eventId, kind: 'eventGraphic', contentType: blob.type, content,
+    });
+    return result.url;
   } finally { URL.revokeObjectURL(url); }
 }

@@ -718,7 +718,7 @@ async function checkLiveHostingDeployment() {
     record(
       appleUniversalLinksReady(liveAppleAppSiteAssociation) && androidAppLinksReady(liveAndroidAssetLinks),
       'Live native universal/app links are production-final for Stripe and invitation returns',
-      'Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final App Store team ID and Play Store release signing fingerprint, or use --apple-from-xcode-project with --android-from-release-keystore when Xcode signing and release signing config are local, then deploy Hosting.',
+      'Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final Apple Team ID and SHA-256 from the App signing key certificate in Play Console, then deploy Hosting.',
       nativeLinkSeverity
     );
   }
@@ -927,7 +927,7 @@ const androidAssetLinks = readJson('public/.well-known/assetlinks.json');
 record(
   appleUniversalLinksReady(appleAppSiteAssociation) && androidAppLinksReady(androidAssetLinks),
   'Native universal/app links are production-final for Stripe and invitation returns',
-  'Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final App Store team ID and Play Store release signing fingerprint before relying on native HTTPS returns, or use --apple-from-xcode-project with --android-from-release-keystore when Xcode signing and release signing config are local.',
+  'Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final Apple Team ID and SHA-256 from the App signing key certificate in Play Console before relying on native HTTPS returns.',
   nativeLinkSeverity
 );
 record(
@@ -5715,8 +5715,8 @@ if (includeLiveFirebase) {
 console.log('');
 console.log('Manual Stripe/Firebase/native checks still required before live donations:');
 console.log('- Run npm run configure:native-links -- --status to confirm the checked-in well-known files are inert or configured and see whether local Xcode/release-signing inputs can derive final identifiers.');
-console.log('- Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final Apple Team ID and Android release signing fingerprint so strict native-link readiness can pass.');
-console.log('- Or run npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore when Xcode has the Apple team selected and android/keystore.properties or KANDILO_UPLOAD_* points at the release signing key.');
+console.log('- Run npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99 with the final Apple Team ID and SHA-256 from the App signing key certificate in Play Console.');
+console.log('- For directly distributed APKs signed with the local keystore, run npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore when Xcode has the Apple team selected.');
 console.log(`- Activate the Stripe account and complete corporate/bank/tax details in the Stripe Dashboard.`);
 console.log('- Run STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-account-live to verify live Stripe account charge/payout/business-detail readiness without storing the key in repo env files.');
 console.log(`- Run npm run configure:stripe-webhook to print the exact live Stripe webhook setup plan, then create a live endpoint at ${stripeWebhookUrl} with API version ${expectedStripeApiVersion}.`);

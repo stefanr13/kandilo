@@ -35,6 +35,12 @@ interface PostTranslationPreviewResult {
   translations: PostTranslationPreviewItem[];
 }
 
+function requireAiFeature(flag: 'ENABLE_FAITH_AI' | 'ENABLE_AI_WRITER'): void {
+  if (process.env[flag] !== 'true') {
+    throw new HttpsError('failed-precondition', 'This AI feature is currently disabled.');
+  }
+}
+
 async function generatePostTranslationPreview(prompt: string): Promise<PostTranslationPreviewResult> {
   const ai = getGemini();
   const supportedLanguagesList = POST_TRANSLATION_PREVIEW_LANGUAGES.join(', ');
@@ -147,6 +153,7 @@ export const faithAiChat = onCall({ ...appCheckCallableOptions, secrets: ['GEMIN
     safeHistory.push({ role, text });
   }
 
+  requireAiFeature('ENABLE_FAITH_AI');
   const ai = getGemini();
   const systemPrompt = `You are a knowledgeable and compassionate Orthodox Christian spiritual guide. 
 You help parishioners understand Orthodox theology, traditions, saints, fasting practices, sacraments, 
@@ -192,6 +199,7 @@ export const previewPostTranslations = onCall({ ...appCheckCallableOptions, secr
     'Only active admins and priests can preview post translations.'
   );
 
+  requireAiFeature('ENABLE_AI_WRITER');
   const preview = await generatePostTranslationPreview(prompt);
 
   return {
@@ -221,6 +229,7 @@ export const generatePostContent = onCall({ ...appCheckCallableOptions, secrets:
     'Only active admins and priests can generate post content.'
   );
 
+  requireAiFeature('ENABLE_AI_WRITER');
   const toneInstructions: Record<GeminiTone, string> = {
     formal: 'Use a formal, reverent tone suitable for official parish communications.',
     warm: 'Use a warm, pastoral tone that feels personal and inviting to parishioners.',

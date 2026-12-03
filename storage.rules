@@ -15,32 +15,13 @@ service firebase.storage {
     }
 
     function isActiveChurch(churchId) {
-      return firestore.exists(/databases/(default)/documents/churches/$(churchId))
-        && firestore.get(/databases/(default)/documents/churches/$(churchId)).data.isActive == true;
-    }
-
-    function isActiveMember(churchId) {
-      return isVerifiedNonAnonymous()
-        && isActiveChurch(churchId)
-        && firestore.exists(/databases/(default)/documents/churches/$(churchId)/members/$(request.auth.uid))
-        && firestore.get(/databases/(default)/documents/churches/$(churchId)/members/$(request.auth.uid)).data.status == 'active';
-    }
-
-    function isActiveAdmin(churchId) {
-      let member = firestore.get(/databases/(default)/documents/churches/$(churchId)/members/$(request.auth.uid)).data;
-      return isActiveMember(churchId)
-        && (member.role == 'admin' || member.role == 'priest');
+      return firestore.get(/databases/(default)/documents/churches/$(churchId)).data.isActive == true;
     }
 
     function isAllowedImageContentType() {
       return request.resource.contentType == 'image/jpeg'
         || request.resource.contentType == 'image/png'
         || request.resource.contentType == 'image/webp';
-    }
-
-    function isAllowedPostAttachmentContentType() {
-      return isAllowedImageContentType()
-        || request.resource.contentType == 'application/pdf';
     }
 
     // Church top-level assets (logos, cover photos): readable by signed-in users
@@ -53,20 +34,13 @@ service firebase.storage {
     // Festival graphics are public assets. Each upload is immutable so an old
     // image URL cannot silently change a published event or another admin's draft.
     match /churches/{churchId}/event-graphics/{eventId}/{fileName} {
-      function matchingEvent() {
-        return firestore.exists(/databases/(default)/documents/eventPortals/$(eventId))
-          && firestore.get(/databases/(default)/documents/eventPortals/$(eventId)).data.churchId == churchId;
+      function publishedEvent() {
+        let event = firestore.get(/databases/(default)/documents/eventPortals/$(eventId)).data;
+        return event.churchId == churchId && event.status == 'published';
       }
-      allow read: if isActiveChurch(churchId) && matchingEvent()
-        && (firestore.get(/databases/(default)/documents/eventPortals/$(eventId)).data.status == 'published' || isActiveAdmin(churchId));
-      allow create: if resource == null && isActiveAdmin(churchId) && matchingEvent()
-        && firestore.get(/databases/(default)/documents/eventPortals/$(eventId)).data.status != 'archived'
-        && fileName.matches('[a-fA-F0-9-]{36}\\.(png|webp)')
-        && request.resource.size > 0 && request.resource.size < 5 * 1024 * 1024
-        && (request.resource.contentType == 'image/png' || request.resource.contentType == 'image/webp')
-        && request.resource.metadata.churchId == churchId
-        && request.resource.metadata.eventId == eventId;
-      allow update, delete: if false;
+      allow get: if isActiveChurch(churchId) && publishedEvent();
+      // Staff operations need a third Firestore document and use parishAssets.
+      allow write: if false;
     }
 
     // User avatars: owner can write constrained raster images; signed-in users can read.
@@ -80,22 +54,7 @@ service firebase.storage {
         && request.resource.metadata.ownerUid == request.auth.uid;
     }
 
-    // Post attachments follow post visibility: verified members may read published
-    // posts and verified admins may also read drafts. Only active admins/priests
-    // may write, and only for an existing post in the same church.
-    match /churches/{churchId}/posts/{postId}/{fileName} {
-      allow read: if isActiveMember(churchId)
-        && firestore.exists(/databases/(default)/documents/churches/$(churchId)/posts/$(postId))
-        && (isActiveAdmin(churchId)
-          || firestore.get(/databases/(default)/documents/churches/$(churchId)/posts/$(postId)).data.status == 'published');
-
-      allow write: if isActiveAdmin(churchId)
-        && firestore.exists(/databases/(default)/documents/churches/$(churchId)/posts/$(postId))
-        && fileName.matches('[A-Za-z0-9][A-Za-z0-9._-]{0,119}')
-        && request.resource.size < 10 * 1024 * 1024
-        && isAllowedPostAttachmentContentType();
-    }
-
+    // Post attachment reads and writes go through the parish asset callables.
     // Block all other paths by default.
     match /{allPaths=**} {
       allow read, write: if false;

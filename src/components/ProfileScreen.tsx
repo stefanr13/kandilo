@@ -1,3 +1,5 @@
+import { configuredWebPushKey } from '../lib/webPush';
+import { Capacitor } from '@capacitor/core';
 import { useRef, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -815,18 +817,20 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
               {t.changePassword}
             </button>
 
-            <button type="button" disabled={notificationSaving || !user?.emailVerified}
-              onClick={() => {
-                if (!user) return;
-                setNotificationSaving(true);
-                void import('../lib/notifications').then(({ requestNotificationPermission }) => requestNotificationPermission(user.uid))
-                  .then((enabled) => setProfileMessage(enabled ? 'Notifications enabled on this device.' : 'Notifications are not enabled. Check this device’s notification settings.'))
-                  .catch(() => setProfileMessage('Unable to enable notifications. Please try again.'))
-                  .finally(() => setNotificationSaving(false));
-              }}
-              className="w-full rounded-3xl border border-gray-200 bg-white px-5 py-4 text-sm font-bold disabled:opacity-50">
-              {notificationSaving ? 'Enabling notifications…' : 'Enable notifications'}
-            </button>
+            {(Capacitor.isNativePlatform() || configuredWebPushKey()) && (
+              <button type="button" disabled={notificationSaving || !user?.emailVerified}
+                onClick={() => {
+                  if (!user) return;
+                  setNotificationSaving(true);
+                  void import('../lib/notifications').then(({ requestNotificationPermission }) => requestNotificationPermission(user.uid))
+                    .then((enabled) => setProfileMessage(enabled ? 'Notifications enabled on this device.' : 'Notifications are not enabled. Check this device’s notification settings.'))
+                    .catch(() => setProfileMessage('Unable to enable notifications. Please try again.'))
+                    .finally(() => setNotificationSaving(false));
+                }}
+                className="w-full rounded-3xl border border-gray-200 bg-white px-5 py-4 text-sm font-bold disabled:opacity-50">
+                {notificationSaving ? 'Enabling notifications…' : 'Enable notifications'}
+              </button>
+            )}
 
             <button type="button" onClick={() => { setDeleteConfirm((value) => !value); setDeleteError(''); }}
               aria-expanded={deleteConfirm} disabled={deleting}

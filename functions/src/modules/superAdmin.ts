@@ -614,17 +614,24 @@ async function getQuerySum(query: FirebaseFirestore.Query, field: string): Promi
 // Checkout currently supports USD and CAD. Never infer a legacy gift's currency
 // from its parish; report other/missing currencies as excluded records.
 async function getDonationStats(query: FirebaseFirestore.Query) {
-  const [donationTotal, totalCount, ...groups] = await Promise.all([
-    getQuerySum(query, 'amount'), // Retained for older clients during rollout.
+  // Separate sums include legacy gifts that have no refund field. Combining
+  // both fields in one Firestore aggregate would omit those gifts.
+  const [gross, refundedCents, totalCount, ...groups] = await Promise.all([
+    getQuerySum(query, 'amount'),
+    getQuerySum(query, 'stripeAmountRefundedCents'),
     getQueryCount(query),
     ...['USD', 'CAD'].map(async (currency) => {
-      const snap = await query.where('currency', 'in', [currency, currency.toLowerCase()])
-        .aggregate({ amount: AggregateField.sum('amount'), count: AggregateField.count() }).get();
-      return { currency, amount: snap.data().amount, count: snap.data().count };
+      const group = query.where('currency', 'in', [currency, currency.toLowerCase()]);
+      const [grossSnap, groupRefundedCents] = await Promise.all([
+        group.aggregate({ amount: AggregateField.sum('amount'), count: AggregateField.count() }).get(),
+        getQuerySum(group, 'stripeAmountRefundedCents'),
+      ]);
+      const { amount, count } = grossSnap.data();
+      return { currency, amount: (Math.round(amount * 100) - groupRefundedCents) / 100, count };
     }),
   ]);
   return {
-    donationTotal,
+    donationTotal: (Math.round(gross * 100) - refundedCents) / 100,
     donationTotals: groups.filter((group) => group.count > 0).map(({ currency, amount }) => ({ currency, amount })),
     unclassifiedDonationCount: Math.max(0, totalCount - groups.reduce((sum, group) => sum + group.count, 0)),
   };

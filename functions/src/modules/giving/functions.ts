@@ -25,7 +25,6 @@ import {
   RECEIPT_CLAIM_TIMEOUT_MS,
   RECEIPT_MANAGER_GIVING_SAFE_VERSION,
   STRIPE_CONNECT_SETTLEMENT,
-  STRIPE_FULL_REFUND_VOID_REASON,
   STRIPE_PARTIAL_REFUND_CORRECTED_REASON,
   STRIPE_PARTIAL_REFUND_REVIEW_REASON,
   STRIPE_PLATFORM_SETTLEMENT,
@@ -82,8 +81,7 @@ import {
   loadAnnualPartialRefundDonorIdsForChurch,
   loadReceiptForPdfDownload,
   logAnnualBatchReviewSkips,
-  markAnnualTaxReceiptsForGivingReview,
-  markSingleTaxReceiptForGivingReview,
+  reconcileRefundedGivingReceipts,
   persistAnnualTaxReceiptIssueFailureSummary,
   persistTaxReceiptIssueFailureForGiving,
   safeHttpsErrorDetailCode,
@@ -91,8 +89,6 @@ import {
   taxReceiptEmailDeliveryFailureCode,
   taxReceiptPdfInputFromReceipt,
   taxReceiptPreparationFailedHttpsError,
-  voidAnnualTaxReceiptsForGiving,
-  voidSingleTaxReceiptForGiving,
 } from './operations';
 
 const EVENT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
@@ -632,12 +628,17 @@ export const stripeWebhook = onRequest(
           const eventRef = db.collection('stripeWebhookEvents').doc(stripeEvent.id);
           const paymentIntentId = stripeObjectId(charge.payment_intent);
           const refundRecordedAt = timestampFromStripeSeconds(stripeEvent.created) ?? FieldValue.serverTimestamp();
-          let shouldVoidReceipts = false;
-          let shouldMarkReceiptsForReview = false;
-
-          await db.runTransaction(async (tx) => {
+          const receiptGivingId = await db.runTransaction(async (tx) => {
             const existingEvent = await tx.get(eventRef);
             if (existingEvent.exists) {
+              const recorded = existingEvent.data()!;
+              // Older deliveries recorded "processed" before touching receipts.
+              if (recorded.type === 'charge.refunded' && !recorded.receiptReconciledAt
+                && ['processed', 'receipt_reconciliation_pending'].includes(recorded.status)
+                && ['refunded', 'partially_refunded'].includes(recorded.refundStatus)
+                && typeof recorded.givingId === 'string') {
+                return recorded.givingId as string;
+              }
               return;
             }
 
@@ -745,6 +746,20 @@ export const stripeWebhook = onRequest(
             }
 
             const refundStatus = fullRefund ? 'refunded' : 'partially_refunded';
+            tx.set(eventRef, {
+              type: stripeEvent.type,
+              livemode,
+              stripeChargeId: typeof charge.id === 'string' ? charge.id : null,
+              stripePaymentIntentId: paymentIntentId,
+              givingId: givingRef.id,
+              status: 'receipt_reconciliation_pending',
+              refundStatus,
+              amountRefundedCents: refundedCents,
+              processedAt: FieldValue.serverTimestamp(),
+            });
+            if (existingRefundedCents === refundedCents && giving.stripeRefundStatus === refundStatus) {
+              return givingRef.id;
+            }
             const givingUpdate: Record<string, unknown> = {
               ...givingPrivatePaymentFieldDeletes(),
               stripeAmountRefundedCents: refundedCents,
@@ -753,13 +768,11 @@ export const stripeWebhook = onRequest(
             };
 
             if (fullRefund) {
-              shouldVoidReceipts = true;
               givingUpdate.status = 'refunded';
               givingUpdate.stripeRefundStatus = refundStatus;
               givingUpdate.refundedAt = refundRecordedAt;
               givingUpdate.failureReason = 'Donation refunded in Stripe.';
             } else {
-              shouldMarkReceiptsForReview = true;
               givingUpdate.stripeRefundStatus = refundStatus;
               givingUpdate.taxReceiptStatus = 'error';
               givingUpdate.taxReceiptError = STRIPE_PARTIAL_REFUND_REVIEW_REASON;
@@ -784,33 +797,15 @@ export const stripeWebhook = onRequest(
               stripeRefundedAt: refundRecordedAt,
               updatedAt: FieldValue.serverTimestamp(),
             }, { merge: true });
-            tx.set(eventRef, {
-              type: stripeEvent.type,
-              livemode,
-              stripeChargeId: typeof charge.id === 'string' ? charge.id : null,
-              stripePaymentIntentId: paymentIntentId,
-              givingId: givingRef.id,
-              status: 'processed',
-              refundStatus: fullRefund ? 'refunded' : 'partially_refunded',
-              amountRefundedCents: refundedCents,
-              processedAt: FieldValue.serverTimestamp(),
-            });
+            return givingRef.id;
           });
 
-          if (shouldVoidReceipts && givingRef) {
-            await voidSingleTaxReceiptForGiving(givingRef, STRIPE_FULL_REFUND_VOID_REASON, 'stripe');
-            await voidAnnualTaxReceiptsForGiving(givingRef.id, STRIPE_FULL_REFUND_VOID_REASON, 'stripe');
-          } else if (shouldMarkReceiptsForReview && givingRef) {
-            await markSingleTaxReceiptForGivingReview(
-              givingRef,
-              STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-              'stripe'
-            );
-            await markAnnualTaxReceiptsForGivingReview(
-              givingRef.id,
-              STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-              'stripe'
-            );
+          if (receiptGivingId) {
+            await reconcileRefundedGivingReceipts(db.collection('giving').doc(receiptGivingId));
+            await eventRef.update({
+              status: 'processed',
+              receiptReconciledAt: FieldValue.serverTimestamp(),
+            });
           }
           break;
         }

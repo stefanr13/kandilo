@@ -390,6 +390,7 @@ export function subscribeToEventAnnouncements(eventId: string, callback: (items:
     collection(db, 'eventAnnouncements'),
     where('eventId', '==', eventId),
     where('status', '==', 'sent'),
+    where('channels', 'array-contains', 'inApp'),
     orderBy('sentAt', 'desc'),
     limit(10)
   );

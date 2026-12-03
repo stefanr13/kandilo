@@ -11,13 +11,13 @@ PODS:
     - PromisesObjC (~> 2.4)
     - PromisesSwift (~> 2.4)
     - RecaptchaInterop (~> 101.0)
-  - Capacitor (8.3.4):
+  - Capacitor (8.6.3):
     - CapacitorCordova
   - CapacitorApp (8.1.0):
     - Capacitor
   - CapacitorBrowser (8.0.3):
     - Capacitor
-  - CapacitorCordova (8.3.4)
+  - CapacitorCordova (8.6.3)
   - CapacitorFirebaseAuthentication (8.5.2):
     - Capacitor
     - CapacitorFirebaseAuthentication/Lite (= 8.5.2)
@@ -177,10 +177,10 @@ EXTERNAL SOURCES:
 SPEC CHECKSUMS:
   AppAuth: ef4da5a3fc2e10b90c09a0a94a9baeaedc0341d5
   AppCheckCore: be8fce5469f68d7f6a29aa94b25f097409ff7fdc
-  Capacitor: d13cad5fa09155679672808cc4ca9fbc2997e1b4
+  Capacitor: 25815a259c80262559f9948d4e0f9513e242cea2
   CapacitorApp: 449ffe26375e96f8aaaee625ac6e01e5c57c8650
   CapacitorBrowser: c987c73d09d8bd3b5ec13f06338b1e14d5d2be69
-  CapacitorCordova: c07921bdcfec6f691bae22274446b4d606ebf6a4
+  CapacitorCordova: f626648e769cb79faff38be441cc1b658665985a
   CapacitorFirebaseAuthentication: 826e1dae433819492daff947f3d674d1579a6ee7
   CapacitorPushNotifications: ec08d589c226a2c0db7c032ec1bf5b044ec85f8e
   CapacitorSplashScreen: 4b46c72298db552b3c57ce021ef028b6dc7f1fa7

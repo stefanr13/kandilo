@@ -587,6 +587,7 @@ service cloud.firestore {
         && data.priority in ['info', 'urgent', 'offer']
         && data.channels is list
         && data.channels.size() <= 3
+        && 'inApp' in data.channels
         && data.status == 'sent'
         && data.sentAt is timestamp
         && validOptionalString(data.get('sentByName', null), 120);
@@ -707,12 +708,13 @@ service cloud.firestore {
     }
 
     function validMemberProfileFields() {
-      return validOptionalString(request.resource.data.displayName, 120)
-        && validOptionalUrl(request.resource.data.photoURL)
-        && validOptionalString(request.resource.data.phone, 40)
-        && validOptionalString(request.resource.data.ministry, 300)
-        && validOptionalString(request.resource.data.description, 1000)
-        && validOptionalBool(request.resource.data.showInDirectory);
+      let member = request.resource.data;
+      return validOptionalString(member.get('displayName', null), 120)
+        && validOptionalUrl(member.get('photoURL', null))
+        && validOptionalString(member.get('phone', null), 40)
+        && validOptionalString(member.get('ministry', null), 300)
+        && validOptionalString(member.get('description', null), 1000)
+        && validOptionalBool(member.get('showInDirectory', null));
     }
 
     function adminMayUpdateMemberStatusOnly(userId) {
@@ -1011,7 +1013,11 @@ service cloud.firestore {
     // ─── Churches ─────────────────────────────────────────────────────────────
 
     match /churches/{churchId} {
-      allow read: if isSuperAdmin() || resource.data.isActive == true;
+      allow read: if isSuperAdmin();
+      match /public/profile {
+        allow get: if isActiveChurch(churchId);
+        allow write: if false;
+      }
       allow create: if false;
 
       // Client-side church edits are limited to low-risk feature toggles.
@@ -1215,7 +1221,9 @@ service cloud.firestore {
     // ─── Notifications ────────────────────────────────────────────────────────
 
     match /notifications/{notificationId} {
-      allow read: if isSuperAdmin() || (isVerifiedNonAnonymous() && isMember(resource.data.churchId));
+      allow read: if isSuperAdmin() || (isVerifiedNonAnonymous()
+        && isMember(resource.data.churchId)
+        && getMembership(resource.data.churchId).role in resource.data.get('targetRoles', []));
       allow write: if false;
     }
 

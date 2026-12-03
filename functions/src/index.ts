@@ -23,7 +23,7 @@ export {
   sendInvitation,
   cleanupExpiredInvitations,
 } from './modules/invitations';
-export { listActiveChurches } from './modules/churches';
+export { listActiveChurches, initializePublicChurchProfile, onChurchProfileChanged } from './modules/churches';
 export {
   createStripeCheckoutSession,
   createStripePaymentIntent,
@@ -68,3 +68,4 @@ export {
 
 export { upsertEventCampaign } from './modules/eventCampaigns';
 export { saveEventAppearance } from './modules/eventAppearance';
+export { uploadParishAsset, readParishAsset } from './modules/parishAssets';

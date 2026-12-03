@@ -54,12 +54,12 @@
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^8.5.2",
-    "@capacitor/android": "^8.3.4",
+    "@capacitor/android": "~8.6.3",
     "@capacitor/app": "^8.1.0",
     "@capacitor/browser": "^8.0.3",
-    "@capacitor/cli": "^8.3.1",
-    "@capacitor/core": "^8.3.4",
-    "@capacitor/ios": "^8.3.4",
+    "@capacitor/cli": "~8.6.3",
+    "@capacitor/core": "~8.6.3",
+    "@capacitor/ios": "~8.6.3",
     "@capacitor/push-notifications": "^8.1.1",
     "@capacitor/splash-screen": "^8.0.1",
     "@capacitor/status-bar": "^8.0.2",
@@ -104,7 +104,8 @@
     },
     "get-uri": {
       "basic-ftp": "6.2.1"
-    }
+    },
+    "tar": "8.0.5"
   },
   "description": "Kandilo is a React + Firebase application with Firebase Cloud Functions and Capacitor native shells for iOS and Android.",
   "main": "index.js",

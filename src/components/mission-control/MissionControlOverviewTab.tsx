@@ -69,7 +69,7 @@ export default function MissionControlOverviewTab({
             icon={Users}
           />
           <StatCard
-            label="Total Donations"
+            label="Net Donations"
             value={
               statsLoading
                 ? '—'

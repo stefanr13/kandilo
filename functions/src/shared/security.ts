@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type Transaction } from 'firebase-admin/firestore';
 import { CallableRequest, HttpsError } from 'firebase-functions/v2/https';
 import { isFunctionsEmulatorTestMode } from './emulatorTest';
 import { auth, db } from './firebase';
@@ -101,38 +101,46 @@ export async function checkRateLimit(
   maxPerWindow: number,
   windowMs = 60_000
 ): Promise<void> {
+  return db.runTransaction((tx) => checkRateLimitInTransaction(tx, subjectId, fnName, maxPerWindow, windowMs));
+}
+
+export async function checkRateLimitInTransaction(
+  tx: Transaction,
+  subjectId: string,
+  fnName: string,
+  maxPerWindow: number,
+  windowMs: number
+): Promise<void> {
   const nowMs = Date.now();
   const resetAt = Timestamp.fromMillis(nowMs + windowMs);
   const rateLimitRef = db.collection(RATE_LIMITS_COLLECTION).doc(rateLimitDocId(fnName, subjectId));
 
-  await db.runTransaction(async (tx) => {
-    const snap = await tx.get(rateLimitRef);
-    const currentResetAt = snap.data()?.resetAt;
-    const currentCount = typeof snap.data()?.count === 'number' ? snap.data()!.count : 0;
-    const windowExpired =
-      !(currentResetAt instanceof Timestamp) || currentResetAt.toMillis() <= nowMs;
+  const snap = await tx.get(rateLimitRef);
+  const currentResetAt = snap.data()?.resetAt;
+  const currentCount = typeof snap.data()?.count === 'number' ? snap.data()!.count : 0;
+  const windowExpired =
+    !(currentResetAt instanceof Timestamp) || currentResetAt.toMillis() <= nowMs;
 
-    if (!snap.exists || windowExpired) {
-      tx.set(rateLimitRef, {
-        count: 1,
-        fnName,
-        subjectId,
-        resetAt,
-        expiresAt: resetAt,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      return;
-    }
-
-    if (currentCount >= maxPerWindow) {
-      throw new HttpsError('resource-exhausted', 'Rate limit exceeded. Please try again shortly.');
-    }
-
-    tx.update(rateLimitRef, {
-      count: currentCount + 1,
-      expiresAt: currentResetAt,
+  if (!snap.exists || windowExpired) {
+    tx.set(rateLimitRef, {
+      count: 1,
+      fnName,
+      subjectId,
+      resetAt,
+      expiresAt: resetAt,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    return;
+  }
+
+  if (currentCount >= maxPerWindow) {
+    throw new HttpsError('resource-exhausted', 'Rate limit exceeded. Please try again shortly.');
+  }
+
+  tx.update(rateLimitRef, {
+    count: currentCount + 1,
+    expiresAt: currentResetAt,
+    updatedAt: FieldValue.serverTimestamp(),
   });
 }
 

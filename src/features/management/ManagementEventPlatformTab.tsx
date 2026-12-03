@@ -82,6 +82,7 @@ const EMPTY_MENU_FORM = {
   maxPerOrder: '10',
   inventoryMode: 'unlimited' as 'unlimited' | 'tracked',
   quantityAvailable: '',
+  previousInventory: undefined as Pick<EventMenuItem, 'inventoryMode' | 'quantityAvailable' | 'soldOut'> | undefined,
   sortOrder: '0',
 };
 
@@ -429,6 +430,7 @@ export default function ManagementEventPlatformTab({
       maxPerOrder: String(item.maxPerOrder),
       inventoryMode: item.inventoryMode,
       quantityAvailable: item.quantityAvailable === null ? '' : String(item.quantityAvailable),
+      previousInventory: { inventoryMode: item.inventoryMode, quantityAvailable: item.quantityAvailable, soldOut: item.soldOut },
       sortOrder: String(item.sortOrder),
     });
   };
@@ -483,6 +485,7 @@ export default function ManagementEventPlatformTab({
         maxPerOrder,
         inventoryMode: menuForm.inventoryMode,
         quantityAvailable,
+        previousInventory: menuForm.previousInventory,
         sortOrder,
       });
       resetMenuForm();
@@ -691,7 +694,7 @@ export default function ManagementEventPlatformTab({
                         tone: 'bg-[#f2c66d] text-gray-950',
                       },
                       {
-                        label: 'Donations',
+                        label: 'Net donations',
                         value: formatCents(dashboardMetrics.donationCents, dashboardMetrics.currency),
                         sub: `${formatNumber(dashboardMetrics.donationCount)} completed gifts`,
                         icon: ReceiptText,

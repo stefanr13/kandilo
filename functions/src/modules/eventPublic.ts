@@ -55,7 +55,9 @@ export const getPublicEventContent = onCall(appCheckCallableOptions, async (requ
     const sections = await Promise.all(Object.entries(SECTIONS).map(async ([name, section]) => {
       let query = db.collection(section.collection).where('eventId', '==', id)
         .where(section.flag, '==', section.value);
-      if (name === 'announcements') query = query.orderBy('sentAt', 'desc');
+      if (name === 'announcements') {
+        query = query.where('channels', 'array-contains', 'inApp').orderBy('sentAt', 'desc');
+      }
       const snapshot = await tx.get(query.limit(name === 'announcements' ? 10 : 500));
       return [name, snapshot.docs.map((doc) => ({
         ...publicRecord(doc, section.fields),
