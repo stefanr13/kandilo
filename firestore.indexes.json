@@ -1,6 +1,14 @@
 {
   "indexes": [
     {
+      "collectionGroup": "invitations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "expiresAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "giving",
       "queryScope": "COLLECTION",
       "fields": [
@@ -26,6 +34,25 @@
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "currency", "order": "ASCENDING" },
         { "fieldPath": "stripeAmountRefundedCents", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "giving",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "churchId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "stripeDisputeLostCents", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "giving",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "churchId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "currency", "order": "ASCENDING" },
+        { "fieldPath": "stripeDisputeLostCents", "order": "ASCENDING" }
       ]
     },
     {

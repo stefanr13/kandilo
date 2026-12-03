@@ -8,13 +8,9 @@
     "npm": ">=10"
   },
   "scripts": {
-    "predev": "npm run write:firebase-messaging-sw-config",
     "dev": "vite --port=3000 --host=127.0.0.1",
-    "predev:emulators": "npm run write:firebase-messaging-sw-config",
     "dev:emulators": "VITE_USE_FIREBASE_EMULATORS=true vite --port=3000 --host=127.0.0.1",
-    "predev:lan": "npm run write:firebase-messaging-sw-config",
     "dev:lan": "vite --port=3000 --host=0.0.0.0",
-    "prebuild": "npm run write:firebase-messaging-sw-config",
     "build": "npm run typecheck && vite build",
     "build:coming-soon": "VITE_COMING_SOON=true npm run build",
     "preview": "vite preview",
@@ -39,6 +35,7 @@
     "configure:native-links": "node scripts/configure-native-links.mjs",
     "configure:stripe-webhook": "node scripts/configure-stripe-live-webhook.mjs",
     "configure:receipt-secrets": "node scripts/configure-firebase-receipt-secrets.mjs",
+    "reconcile:stripe-payment": "npm --prefix functions run build && node scripts/reconcile-stripe-payment.mjs",
     "configure:canada-receipt-signing": "npm --prefix functions run build && node scripts/configure-canada-receipt-signing.mjs",
     "audit:tax-receipts": "node scripts/audit-tax-receipt-visibility.mjs",
     "seed:receipt-emulator": "node scripts/seed-receipt-emulator.mjs",
@@ -92,18 +89,19 @@
     "autoprefixer": "^10.4.21",
     "firebase-admin": "^14.5.0",
     "firebase-tools": "15.31.0",
+    "playwright-core": "1.62.1",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",
     "vite": "^7.3.6",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "@firebase/firestore": {
       "@grpc/grpc-js": "1.14.5"
     },
     "get-uri": {
-      "basic-ftp": "6.2.1"
+      "basic-ftp": "6.2.6"
     },
     "tar": "8.0.5"
   },

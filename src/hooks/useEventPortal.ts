@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { callFunction } from '../lib/api/client';
+import { pollWhileVisible } from '../lib/eventPlatform/visiblePolling';
 import {
   mapEventPortal, mapEventTicketTier, mapEventScheduleItem, mapEventPerformer,
   mapEventMenuItem, mapEventCampaign, mapEventAnnouncement,
@@ -34,12 +35,14 @@ const snapshot = (data: PublicRow) => ({ id: data.id, data: () => data });
 export function useEventPortal(slug: string | null, userId: string | null): EventPortalData {
   const [state, setState] = useState({ slug, userId, data: EMPTY });
   useEffect(() => {
+    if (!slug) {
+      setState({ slug, userId, data: { ...EMPTY, loading: false, error: 'Event link is not valid.' } });
+      return;
+    }
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
     setState({ slug, userId, data: EMPTY });
     const refresh = async () => {
       try {
-        if (!slug) throw new Error('Event link is not valid.');
         const content = await callFunction<{ eventId: string }, PublicContent>('getPublicEventContent', { eventId: slug });
         const data: EventPortalData = {
           portal: content.portal ? mapEventPortal(snapshot(content.portal)) : null,
@@ -59,12 +62,10 @@ export function useEventPortal(slug: string | null, userId: string | null): Even
         if (!stopped) setState((current) => ({
           slug, userId, data: { ...(revoked ? EMPTY : current.data), loading: false, error: 'Unable to refresh this event right now.' },
         }));
-      } finally {
-        if (!stopped && slug) timer = setTimeout(refresh, 30_000);
       }
     };
-    void refresh();
-    return () => { stopped = true; clearTimeout(timer); };
+    const stopPolling = pollWhileVisible(refresh, 30_000);
+    return () => { stopped = true; stopPolling(); };
   }, [slug, userId]);
   return state.slug === slug && state.userId === userId ? state.data : EMPTY;
 }

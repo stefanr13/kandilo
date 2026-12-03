@@ -237,7 +237,7 @@ async function getPrimaryEmailsForUidsInternal(uids: string[], requireVerified: 
     const chunk = uniqueUids.slice(i, i + 100);
     const result = await auth.getUsers(chunk.map((uid) => ({ uid })));
     for (const user of result.users) {
-      if (user.email && (!requireVerified || user.emailVerified === true)) {
+      if (!user.disabled && user.email && (!requireVerified || user.emailVerified === true)) {
         emails.add(normalizeEmail(user.email));
       }
     }

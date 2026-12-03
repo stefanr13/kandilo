@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildUserProfileRepairPatch,
+  getUserProfile,
   hasTaxReceiptAddressDetails,
   isTaxReceiptProfileComplete,
   sanitizeProfileInput,
@@ -12,6 +13,7 @@ const firestoreMocks = vi.hoisted(() => ({
   collection: vi.fn((...segments: unknown[]) => ({ type: 'collection', segments })),
   doc: vi.fn((...segments: unknown[]) => ({ type: 'doc', segments })),
   getDoc: vi.fn(),
+  getDocFromServer: vi.fn(),
   getDocs: vi.fn(),
   onSnapshot: vi.fn(),
   serverTimestamp: vi.fn(() => ({ type: 'serverTimestamp' })),
@@ -26,6 +28,14 @@ vi.mock('../firebase/firestore', () => ({ db: {} }));
 describe('profile Firestore input helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('loads editable profiles from the server and keeps legacy directory consent private', async () => {
+    firestoreMocks.getDocFromServer.mockResolvedValueOnce({ exists: () => true, data: () => ({ displayName: 'Ana' }) });
+    expect(await getUserProfile('ana')).toMatchObject({ displayName: 'Ana', showInDirectory: false });
+    firestoreMocks.getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(getUserProfile('ana')).rejects.toThrow('offline');
+    expect(firestoreMocks.getDoc).not.toHaveBeenCalled();
   });
 
   it('trims and bounds profile fields before fan-out writes', () => {
@@ -170,6 +180,15 @@ describe('profile Firestore input helpers', () => {
       },
       fcmTokens: [],
     });
+  });
+
+  it('fills missing bootstrap identity fields without replacing existing ones', () => {
+    const identity = { displayName: 'Member', email: 'member@example.com', photoURL: null };
+    const patch = buildUserProfileRepairPatch({ membershipsUpdatedAt: 'present' }, identity);
+    expect(patch).toMatchObject({ email: identity.email, createdAt: { type: 'serverTimestamp' }, showInDirectory: false });
+    const existing = buildUserProfileRepairPatch({ email: 'original@example.com', createdAt: 'existing' }, identity);
+    expect(existing).not.toHaveProperty('email');
+    expect(existing).not.toHaveProperty('createdAt');
   });
 
   it('keeps valid optional profile fields untouched during repair', () => {

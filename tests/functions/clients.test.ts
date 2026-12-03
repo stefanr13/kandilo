@@ -14,6 +14,11 @@ const originalEnv = {
   KANDILO_FUNCTIONS_TEST_MODE: process.env.KANDILO_FUNCTIONS_TEST_MODE,
   RESEND_API_KEY: process.env.RESEND_API_KEY,
   STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
+  GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+  GOOGLE_CLOUD_PROJECT: process.env.GOOGLE_CLOUD_PROJECT,
+  GCP_PROJECT: process.env.GCP_PROJECT,
+  FIREBASE_CONFIG: process.env.FIREBASE_CONFIG,
+  K_SERVICE: process.env.K_SERVICE,
 };
 
 function restoreEnv(name: keyof typeof originalEnv): void {
@@ -30,6 +35,11 @@ afterEach(() => {
   restoreEnv('KANDILO_FUNCTIONS_TEST_MODE');
   restoreEnv('RESEND_API_KEY');
   restoreEnv('STRIPE_SECRET_KEY');
+  restoreEnv('GCLOUD_PROJECT');
+  restoreEnv('GOOGLE_CLOUD_PROJECT');
+  restoreEnv('GCP_PROJECT');
+  restoreEnv('FIREBASE_CONFIG');
+  restoreEnv('K_SERVICE');
 });
 
 describe('shared email clients', () => {
@@ -107,6 +117,24 @@ describe('shared email clients', () => {
       data: { id: 'mock-resend-email-id' },
       error: null,
     });
+  });
+
+  it('rejects test Stripe credentials in the production project', () => {
+    process.env.GCLOUD_PROJECT = 'kandilo-2f7a9';
+    process.env.FUNCTIONS_EMULATOR = 'false';
+    process.env.STRIPE_SECRET_KEY = 'rk_test_example';
+    expect(() => getStripe()).toThrow('Production payments require a live Stripe key.');
+    process.env.GCLOUD_PROJECT = 'kandilo-staging';
+    process.env.FIREBASE_CONFIG = '{"projectId":"kandilo-staging"}';
+    expect(() => getStripe()).not.toThrow();
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    delete process.env.GCP_PROJECT;
+    process.env.FIREBASE_CONFIG = '{"projectId":"kandilo-2f7a9"}';
+    expect(() => getStripe()).toThrow('Production payments require a live Stripe key.');
+    delete process.env.FIREBASE_CONFIG;
+    process.env.K_SERVICE = 'fixture-function';
+    expect(() => getStripe()).toThrow('Unable to verify the deployed Firebase project');
   });
 
   it('uses one non-secret Stripe credential format guard for readiness and runtime clients', () => {

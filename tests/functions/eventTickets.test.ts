@@ -38,6 +38,28 @@ async function webhook(purchaseId: string, type = 'checkout.session.completed', 
 async function inventory() { return (await db.doc(`eventTicketInventory/${tierId}`).get()).data(); }
 async function purchase(purchaseId: string, user = buyer) { return call('getEventTicketPurchase', { eventId, purchaseId }, user); }
 
+async function holdPurchase(purchaseId: string) {
+  const ref = db.doc(`eventTicketPurchases/${purchaseId}`);
+  const [record, tickets] = await Promise.all([ref.get(), db.collection('eventTickets').where('purchaseId', '==', purchaseId).get()]);
+  const batch = db.batch();
+  batch.update(ref, { status: 'payment_review_required', statusBeforeFinancialReview: record.get('status'), stripeFinancialReview: true });
+  for (const ticket of tickets.docs) {
+    if (['paid', 'checked_in'].includes(ticket.get('status'))) {
+      batch.update(ticket.ref, { status: 'payment_review_required', statusBeforeFinancialReview: ticket.get('status') });
+    }
+  }
+  await batch.commit();
+}
+
+async function resolveReview(purchaseId: string, refundedCents: number, lostDisputeCents: number) {
+  const { db: runtimeDb } = await import('../../functions/src/shared/firebase');
+  const { reconcileReviewedTickets } = await import('../../functions/src/modules/eventTickets');
+  await runtimeDb.runTransaction(async (tx) => {
+    const snap = await tx.get(runtimeDb.doc(`eventTicketPurchases/${purchaseId}`));
+    await reconcileReviewedTickets(tx, snap, { refundedCents, lostDisputeCents });
+  });
+}
+
 beforeEach(async () => {
   await Promise.all([
     fetch(`http://${process.env.FIRESTORE_EMULATOR_HOST ?? '127.0.0.1:8088'}/emulator/v1/projects/${projectId}/databases/(default)/documents`, { method: 'DELETE' }),
@@ -183,6 +205,79 @@ describe('Event ticket purchases', () => {
     expect(current.tickets.every((ticket: any) => ticket.status === 'refunded')).toBe(true);
     expect(await inventory()).toMatchObject({ reserved: 0, sold: 0 });
     expect((await call('scanEventTicket', { eventId, code: current.tickets[0].qrToken }, staff)).admitted).toBe(false);
+  });
+
+  it('restores paid and checked-in passes after review with exact net revenue and no duplicate allocation', async () => {
+    const { purchaseId } = await create(2);
+    await webhook(purchaseId);
+    const { tickets } = (await purchase(purchaseId)).purchase;
+    expect(await call('scanEventTicket', { eventId, code: tickets[0].qrToken }, staff)).toMatchObject({ admitted: true });
+    await holdPurchase(purchaseId);
+    await resolveReview(purchaseId, 100, 101);
+    const restored = (await purchase(purchaseId)).purchase;
+    expect(restored.status).toBe('partially_refunded');
+    expect(restored.tickets).toMatchObject([
+      { id: tickets[0].id, status: 'checked_in', scanCount: 1, qrToken: tickets[0].qrToken },
+      { id: tickets[1].id, status: 'paid', scanCount: 0, qrToken: tickets[1].qrToken },
+    ]);
+    expect((await call('getEventDashboardMetrics', { eventId }, staff)).entrySalesCents).toBe(799);
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 2 });
+    await holdPurchase(purchaseId);
+    await resolveReview(purchaseId, 100, 900);
+    expect((await purchase(purchaseId)).purchase.tickets).toMatchObject([{ status: 'refunded', scanCount: 1 }, { status: 'refunded' }]);
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 0 });
+  });
+
+  it('records a matching refund arriving during a financial hold and invalidates an older resolution snapshot', async () => {
+    const { purchaseId } = await create();
+    await webhook(purchaseId);
+    await holdPurchase(purchaseId);
+    const ref = db.doc(`eventTicketPurchases/${purchaseId}`);
+    const before = await ref.get();
+    const charge = { id: 'ch_review_race', amount_refunded: 500, refunded: true };
+    await webhook(purchaseId, 'charge.refunded', { ...charge, payment_intent: 'pi_wrong' }, 'evt_wrong_review_refund');
+    expect((await db.doc('stripeWebhookEvents/evt_wrong_review_refund').get()).get('result')).toBe('ticket_payment_mismatch');
+    expect((await ref.get()).updateTime!.isEqual(before.updateTime!)).toBe(true);
+    await webhook(purchaseId, 'charge.refunded', charge, 'evt_review_refund');
+    const audit = await db.doc('stripeWebhookEvents/evt_review_refund').get();
+    expect(audit.data()).toMatchObject({ status: 'payment_review_required', type: 'charge.refunded', ticketPurchaseId: purchaseId,
+      stripeChargeId: charge.id, stripePaymentIntentId: `pi_${purchaseId}`, churchId, livemode: false });
+    expect(audit.get('processedAt')).toBeInstanceOf(Timestamp);
+    const held = await ref.get();
+    expect(held.get('stripeFinancialReview')).toBe(true);
+    expect(held.updateTime!.isEqual(before.updateTime!)).toBe(false);
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 1 });
+    await webhook(purchaseId, 'charge.refunded', charge, 'evt_review_refund');
+    expect((await ref.get()).updateTime!.isEqual(held.updateTime!)).toBe(true);
+  });
+
+  it('holds a reversed refund when its seats were resold and restores the same passes once capacity is available', async () => {
+    await db.doc(`eventTicketTiers/${tierId}`).update({ capacity: 1 });
+    const { purchaseId } = await create();
+    await webhook(purchaseId);
+    const [pass] = (await purchase(purchaseId)).purchase.tickets;
+    await webhook(purchaseId, 'charge.refunded', { amount_refunded: 500, refunded: true });
+    const other = await create();
+    await holdPurchase(purchaseId);
+    await expect(resolveReview(purchaseId, 0, 0)).rejects.toThrow('capacity');
+    expect((await purchase(purchaseId)).purchase.status).toBe('payment_review_required');
+    expect(await inventory()).toMatchObject({ reserved: 1, sold: 0 });
+    await call('cancelEventTicketCheckout', { eventId, purchaseId: other.purchaseId });
+    await resolveReview(purchaseId, 0, 0);
+    expect((await purchase(purchaseId)).purchase.tickets).toMatchObject([{ id: pass.id, qrToken: pass.qrToken, status: 'paid' }]);
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 1 });
+  });
+
+  it('fulfills a reviewed payment from its existing reservation only while admission is open', async () => {
+    const { purchaseId } = await create();
+    await holdPurchase(purchaseId);
+    await db.doc(`eventPortals/${eventId}`).update({ status: 'archived' });
+    await expect(resolveReview(purchaseId, 0, 0)).rejects.toThrow('Admission is closed');
+    expect(await inventory()).toMatchObject({ reserved: 1, sold: 0 });
+    await db.doc(`eventPortals/${eventId}`).update({ status: 'published' });
+    await resolveReview(purchaseId, 0, 0);
+    expect((await purchase(purchaseId)).purchase.tickets).toMatchObject([{ status: 'paid' }]);
+    expect(await inventory()).toMatchObject({ reserved: 0, sold: 1 });
   });
 
   it('full refund before fulfillment prevents later paid events from creating tickets', async () => {

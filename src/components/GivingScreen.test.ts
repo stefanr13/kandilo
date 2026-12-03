@@ -84,12 +84,12 @@ describe('GivingScreen receipt safeguards', () => {
     expect(source).toContain('formatTaxReceiptAmount(amountCents, currency)');
     expect(source).toContain('const standaloneReceiptAction =');
     expect(source).toContain('standaloneReceiptAction.missingAssignedReceiptNumber || standaloneReceiptAction.invalidCurrency');
-    expect(source).toContain('if (taxReceiptActionBlocked(selectedReceipt))');
     expect(source).toContain('setReceiptMessage(blockedTaxReceiptMessage(selectedReceipt));');
     expect(source).toContain('if (selectedReceipt?.id === receiptId && taxReceiptActionBlocked(selectedReceipt))');
     expect(source).toContain('{!receiptActionBlocked && (');
     expect(source).toContain('onClick={() => void handleDownloadTaxReceipt(selectedReceipt.id)}');
-    expect(source).toContain('onClick={handlePrintTaxReceipt}');
+    expect(source).toContain("handleDownloadTaxReceipt(selectedReceipt.id, 'print')");
+    expect(source).not.toContain('window.print()');
     expect(source).not.toContain('disabled={downloadingReceiptId === selectedReceipt.id || receiptActionBlocked}');
     expect(source).not.toContain('disabled={receiptActionBlocked}');
   });
@@ -104,7 +104,7 @@ describe('GivingScreen receipt safeguards', () => {
     expect(source).toContain('unsupportedJurisdiction: extra.taxReceiptUnsupportedJurisdiction');
     expect(downloadSource).toContain('...receiptDeliveryErrorMessages');
     expect(downloadSource).toContain('fallback: extra.taxReceiptDownloadError');
-    expect(downloadSource).toContain('await downloadTaxReceiptPdf({ receiptId });');
+    expect(downloadSource).toContain('await openReceiptPdf(() => downloadTaxReceiptPdf({ receiptId }), mode);');
     expect(downloadSource).toContain(
       'setReceiptMessage(callableReceiptDeliveryErrorMessage(error, receiptDownloadErrorMessages));'
     );

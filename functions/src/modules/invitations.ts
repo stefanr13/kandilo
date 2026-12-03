@@ -3,6 +3,7 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { getResend } from '../shared/clients';
 import { db, auth } from '../shared/firebase';
+import { initialUserProfile } from '../onUserCreated';
 import { SCHEDULE_REGION } from '../shared/regions';
 import {
   assertFreshAppCheck,
@@ -71,9 +72,16 @@ export const joinChurch = onCall({ ...replayProtectedCallableOptions, secrets: [
       return { success: true, alreadyMember: true };
     }
     const memberships = await tx.get(userRef.collection('churchMemberships')
-      .where('status', '==', 'active').limit(MAX_SELF_JOIN_CHURCHES));
+      .where('status', '==', 'active'));
+    // Legacy memberships can lack churchActive, and fanout can lag a parish closure.
     if (memberships.size >= MAX_SELF_JOIN_CHURCHES) {
-      throw new HttpsError('resource-exhausted', 'You can join up to 3 churches. Leave a church before joining another.');
+      const parishes = await tx.getAll(
+        ...memberships.docs.map((membership) => db.collection('churches').doc(membership.id)),
+        { fieldMask: ['isActive'] }
+      );
+      if (parishes.filter((parish) => parish.get('isActive') === true).length >= MAX_SELF_JOIN_CHURCHES) {
+        throw new HttpsError('resource-exhausted', 'You can join up to 3 churches. Leave a church before joining another.');
+      }
     }
     const now = FieldValue.serverTimestamp();
     tx.set(memberRef, {
@@ -87,7 +95,10 @@ export const joinChurch = onCall({ ...replayProtectedCallableOptions, secrets: [
       imageURL: church.imageURL ?? '', role: 'member', status: 'active',
       churchActive: true, joinedAt: now,
     });
-    tx.set(userRef, { membershipsUpdatedAt: now }, { merge: true });
+    tx.set(userRef, {
+      ...(!profileDoc.exists && initialUserProfile(userRecord)),
+      membershipsUpdatedAt: now,
+    }, { merge: true });
     return { success: true };
   });
 });

@@ -518,6 +518,17 @@ describe('donor receipt action availability', () => {
     });
   });
 
+  it('pauses held gifts and donor-year receipt actions until payment review ends', () => {
+    const receipt = taxReceipt();
+    expect(donorGivingReceiptActionAvailability(givingRecord({ status: 'payment_review_required' }), receipt, readyContext))
+      .toMatchObject({ canSendReceipt: false, canSendCorrectedReceipt: false });
+    expect(donorTaxReceiptActionAvailability(receipt, { ...readyContext, receiptPaymentHeld: () => true }))
+      .toMatchObject({ actionBlocked: true, canSendReceipt: false, canSendCorrectedReceipt: false });
+    expect(donorAnnualReceiptActionAvailability(receipt, false, false, false, true, true, { paymentReviewRequired: true }))
+      .toMatchObject({ canSendAnnualReceipt: false, canSendCorrectedAnnualReceipt: false });
+    expect(donorTaxReceiptActionAvailability(receipt, readyContext)).toMatchObject({ actionBlocked: false, canSendReceipt: true });
+  });
+
   it('blocks print, download, and standard resend for voided or review-required full receipt records', () => {
     expect(donorTaxReceiptActionAvailability(taxReceipt({ status: 'voided' }), readyContext))
       .toMatchObject({

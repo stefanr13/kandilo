@@ -16,7 +16,7 @@ describe('auth profile bootstrap source scan', () => {
     const projectDetailsSource = readFileSync(projectDetailsPath, 'utf8');
     const productionChecklistSource = readFileSync(productionChecklistPath, 'utf8');
 
-    expect(onUserCreatedSource).toContain('await userRef.create({');
+    expect(onUserCreatedSource).toContain('await userRef.create(initialUserProfile(user))');
     expect(onUserCreatedSource).toContain("return 'skipped_existing';");
     expect(onUserCreatedSource).toContain("code === 6 || code === 'already-exists' || code === 'ALREADY_EXISTS'");
     expect(onUserCreatedSource).toContain("taxReceiptLegalName: '',");

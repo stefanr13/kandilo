@@ -3,7 +3,7 @@ import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { getResend } from '../shared/clients';
-import { db } from '../shared/firebase';
+import { auth, db } from '../shared/firebase';
 import { notifyChurchMembers } from '../shared/notify';
 import { ticketHasExpired } from '../shared/eventAdmission';
 import { FIRESTORE_REGION } from '../shared/regions';
@@ -14,8 +14,8 @@ import {
   assertVerifiedNonAnonymousUser,
   checkRateLimit,
   checkRateLimitInTransaction,
-  getPrimaryEmailsForUids,
   getPrimaryVerifiedEmailsForUids,
+  normalizeEmail,
   replayProtectedCallableOptions,
 } from '../shared/security';
 import { sanitizedErrorContext } from '../shared/logging';
@@ -129,7 +129,7 @@ export const onEventCreated = onDocumentCreated({ region: FIRESTORE_REGION, docu
     : 'upcoming';
   const safeTitle = title.slice(0, 120);
 
-  await notifyChurchMembers(
+  const pushDelivery = await notifyChurchMembers(
     churchId,
     `New Event: ${safeTitle}`,
     `Join us for ${safeTitle} on ${dateStr}`,
@@ -144,7 +144,7 @@ export const onEventCreated = onDocumentCreated({ region: FIRESTORE_REGION, docu
     targetRoles: ['member', 'admin', 'treasurer', 'priest'],
     sentAt: FieldValue.serverTimestamp(),
     sentBy: 'system',
-    deliveryStats: { sent: 0, failed: 0, opened: 0 },
+    deliveryStats: { ...pushDelivery, opened: 0 },
   });
 });
 
@@ -154,6 +154,20 @@ interface NewsletterDelivery {
   email: ReturnType<typeof renderNewsletterEmail>;
   nextOffset: number;
   batchStartedAt?: Timestamp | null;
+  batchEmails?: string[] | null;
+  sentCount?: number;
+}
+
+async function activeNewsletterRecipients(churchId: string, emails: string[]): Promise<string[]> {
+  if (!emails.length) return [];
+  const { users } = await auth.getUsers(emails.map((email) => ({ email })));
+  const verified = users.filter((user) => !user.disabled && user.emailVerified && user.email);
+  if (!verified.length) return [];
+  const members = db.collection('churches').doc(churchId).collection('members');
+  const memberships = await db.getAll(...verified.map((user) => members.doc(user.uid)));
+  const activeUids = new Set(memberships.filter((member) => member.get('status') === 'active').map((member) => member.id));
+  const active = new Set(verified.flatMap((user) => activeUids.has(user.uid) && user.email ? [normalizeEmail(user.email)] : []));
+  return emails.filter((email) => active.has(normalizeEmail(email)));
 }
 
 async function fanOutPublishedNewsletter(publication: FirebaseFirestore.DocumentSnapshot): Promise<void> {
@@ -179,6 +193,7 @@ async function fanOutPublishedNewsletter(publication: FirebaseFirestore.Document
     const church = (await tx.get(db.collection('churches').doc(churchId))).data();
     if (church?.isActive !== true) return null;
     const saved = await tx.get(deliveryRef);
+    if (saved.get('reviewRequired') === true || current.emailSendError === 'newsletter_batch_review_required') return null;
     if (!saved.exists) {
       try {
         await checkRateLimitInTransaction(tx, churchId, 'newsletterFanoutByChurch', 5, 60 * 60 * 1000);
@@ -196,21 +211,26 @@ async function fanOutPublishedNewsletter(publication: FirebaseFirestore.Document
   if (!claim) return;
 
   // The generation and lease prevent a delayed invocation from changing a recreated newsletter.
-  const finish = async (fields: FirebaseFirestore.DocumentData, removeDelivery = false) => {
-    await db.runTransaction(async (tx) => {
+  const withClaim = (write: (tx: FirebaseFirestore.Transaction) => void) =>
+    db.runTransaction(async (tx) => {
       const snap = await tx.get(newsletterRef);
-      if (!snap.createTime?.isEqual(generation) || !startedAt.isEqual(snap.get('emailSendStartedAt'))) return;
+      if (!snap.createTime?.isEqual(generation) || !startedAt.isEqual(snap.get('emailSendStartedAt'))) return false;
+      write(tx);
+      return true;
+    });
+  const finish = (fields: FirebaseFirestore.DocumentData, removeDelivery = false) =>
+    withClaim((tx) => {
       tx.update(newsletterRef, { ...fields, emailSendStartedAt: FieldValue.delete() });
       if (removeDelivery) tx.delete(deliveryRef);
+      else if (fields.emailSendError === 'newsletter_batch_review_required') tx.update(deliveryRef, { reviewRequired: true });
     });
-  };
 
   const { churchId, churchName, title, excerpt } = claim;
   try {
     let delivery = claim.delivery;
     if (!delivery) {
       const members = await db.collection('churches').doc(churchId).collection('members').where('status', '==', 'active').get();
-      const allEmails = await getPrimaryEmailsForUids(members.docs.map((doc) => doc.id));
+      const allEmails = await getPrimaryVerifiedEmailsForUids(members.docs.map((doc) => doc.id));
       const notificationTitle = `New Bulletin: ${title.slice(0, 120)}`;
       const notificationBody = typeof excerpt === 'string' && excerpt ? excerpt.slice(0, 240) : 'A new parish bulletin has been published.';
       delivery = {
@@ -219,41 +239,56 @@ async function fanOutPublishedNewsletter(publication: FirebaseFirestore.Document
         email: renderNewsletterEmail({ churchName, title, excerpt, appUrl: getAppUrl(), mobileAppUrl: getMobileAppUrl() }),
         nextOffset: 0,
       };
-      const batch = db.batch();
-      batch.update(deliveryRef, { ...delivery });
-      batch.create(db.collection('notifications').doc(), {
-        churchId, title: notificationTitle, body: notificationBody, type: 'newsletter',
-        targetRoles: ['member', 'admin', 'treasurer', 'priest'], newsletterId, sentAt: FieldValue.serverTimestamp(),
-        sentBy: 'system', deliveryStats: { sent: 0, failed: 0, opened: 0 },
-      });
-      await batch.commit();
+      const notificationRef = db.collection('notifications').doc();
+      if (!await withClaim((tx) => {
+        tx.update(deliveryRef, { ...delivery });
+        tx.create(notificationRef, {
+          churchId, title: notificationTitle, body: notificationBody, type: 'newsletter',
+          targetRoles: ['member', 'admin', 'treasurer', 'priest'], newsletterId, sentAt: FieldValue.serverTimestamp(),
+          sentBy: 'system', deliveryStats: { sent: 0, failed: 0, opened: 0 },
+        });
+      })) return;
       try {
-        await notifyChurchMembers(churchId, notificationTitle, notificationBody, { type: 'newsletter', newsletterId });
+        const delivery = await notifyChurchMembers(churchId, notificationTitle, notificationBody, { type: 'newsletter', newsletterId });
+        await notificationRef.update({ deliveryStats: { ...delivery, opened: 0 } });
       } catch (err) {
         console.error('Newsletter push fanout failed:', sanitizedErrorContext(err));
       }
     }
 
-    const resend = getResend();
+    // Legacy queues delivered all recipients before nextOffset. New queues
+    // track the number accepted separately when an unsent address is skipped.
+    let sentCount = delivery.sentCount ?? delivery.nextOffset;
     for (let offset = delivery.nextOffset; offset < delivery.emails.length; offset += 50) {
-      if (delivery.batchStartedAt && Date.now() - delivery.batchStartedAt.toMillis() >= NEWSLETTER_EMAIL_RETRY_WINDOW_MS) {
+      const queued = delivery.emails.slice(offset, offset + 50);
+      // Older in-flight batches stored only their offset and original addresses.
+      const planned = delivery.batchStartedAt ? delivery.batchEmails ?? queued : queued;
+      const recipients = await activeNewsletterRecipients(churchId, planned);
+      if (delivery.batchStartedAt && (Date.now() - delivery.batchStartedAt.toMillis() >= NEWSLETTER_EMAIL_RETRY_WINDOW_MS
+        || recipients.length !== planned.length)) {
         console.error('Newsletter batch requires provider reconciliation.', { newsletterId, offset });
         await finish({ emailSendError: 'newsletter_batch_review_required' });
         return;
       }
-      if (!delivery.batchStartedAt) await deliveryRef.update({ batchStartedAt: Timestamp.now() });
-      const recipients = delivery.emails.slice(offset, offset + 50);
-      const response = await resend.batch.send(recipients.map((to) => ({
-        from: 'Kandilo <bulletin@kandilo.org>', to, ...delivery.email,
-      })), { idempotencyKey: `newsletter-${deliveryId}-${offset}` });
-      if (response.error) throw new HttpsError('internal', 'Newsletter email could not be sent.');
-      await deliveryRef.update({ nextOffset: offset + recipients.length, batchStartedAt: null });
+      if (recipients.length) {
+        if (!await withClaim((tx) => {
+          if (!delivery.batchStartedAt) tx.update(deliveryRef, { batchStartedAt: Timestamp.now(), batchEmails: recipients });
+        })) return;
+        const response = await getResend().batch.send(recipients.map((to) => ({
+          from: 'Kandilo <bulletin@kandilo.org>', to, ...delivery.email,
+        })), { idempotencyKey: `newsletter-${deliveryId}-${offset}` });
+        if (response.error) throw new HttpsError('internal', 'Newsletter email could not be sent.');
+      }
+      sentCount += recipients.length;
+      if (!await withClaim((tx) => tx.update(deliveryRef, {
+        nextOffset: offset + queued.length, batchStartedAt: null, batchEmails: null, sentCount,
+      }))) return;
       delivery.batchStartedAt = null;
     }
 
     await finish({
       emailSent: true, emailSentAt: FieldValue.serverTimestamp(),
-      emailRecipientCount: delivery.emails.length, emailRecipientTruncated: delivery.truncated,
+      emailRecipientCount: sentCount, emailRecipientTruncated: delivery.truncated,
     }, true);
   } catch (error) {
     console.error('Newsletter email send failed:', sanitizedErrorContext(error));
@@ -649,7 +684,7 @@ async function eventAnnouncementRecipientEmails(eventId: string, churchId: strin
     .collection('members')
     .where('status', '==', 'active')
     .get();
-  const memberEmails = await getPrimaryEmailsForUids(membersSnap.docs.map((doc) => doc.id));
+  const memberEmails = await getPrimaryVerifiedEmailsForUids(membersSnap.docs.map((doc) => doc.id));
 
   const tickets = await db
     .collection('eventTickets')
@@ -780,8 +815,11 @@ export const saveEventPortalSetup = onCall({ ...replayProtectedCallableOptions, 
       : null;
 
     const existing = existingSnap.data();
-    if (existingSnap.exists && existing?.churchId !== churchId) {
+    if (existingSnap.exists && (!eventId || existing?.churchId !== churchId)) {
       throw new HttpsError('already-exists', 'This public event URL is already in use.');
+    }
+    if (eventId && !existingSnap.exists) {
+      throw new HttpsError('not-found', 'This event no longer exists.');
     }
     if (status === 'published' && ticketsEnabled && ticketTierSnap?.empty) {
       throw new HttpsError('failed-precondition', 'Add at least one active ticket tier before publishing ticket information.');
@@ -1070,7 +1108,8 @@ export const getEventDashboardMetrics = onCall({ ...appCheckCallableOptions, sec
     donationCount += 1;
     if (canAddToHeadlineTotal(donationCurrency)) {
       const refundedCents = dashboardCents(donation, ['stripeAmountRefundedCents']);
-      donationCents += Math.max(0, amountCents - refundedCents);
+      const lostDisputeCents = dashboardCents(donation, ['stripeDisputeLostCents']);
+      donationCents += Math.max(0, amountCents - refundedCents - lostDisputeCents);
     }
   }
 
@@ -1787,7 +1826,7 @@ export const sendPushNotification = onCall({ ...replayProtectedCallableOptions, 
   const churchDoc = await db.collection('churches').doc(churchId).get();
   const churchName: string = churchDoc.data()?.name ?? 'your parish';
 
-  await notifyChurchMembers(churchId, title, body, {
+  const pushDelivery = await notifyChurchMembers(churchId, title, body, {
     type: 'manual',
     sentBy: request.auth!.uid,
   }, targetRoles);
@@ -1807,7 +1846,7 @@ export const sendPushNotification = onCall({ ...replayProtectedCallableOptions, 
 
     membersQuery = membersQuery.where('role', 'in', targetRoles);
     const membersSnap = await membersQuery.get();
-    const allEmails = await getPrimaryEmailsForUids(membersSnap.docs.map((doc) => doc.id));
+    const allEmails = await getPrimaryVerifiedEmailsForUids(membersSnap.docs.map((doc) => doc.id));
     const emails = allEmails.slice(0, MAX_NOTIFICATION_EMAIL_RECIPIENTS);
     const appUrl = getAppUrl();
     const mobileAppUrl = getMobileAppUrl();
@@ -1860,7 +1899,7 @@ export const sendPushNotification = onCall({ ...replayProtectedCallableOptions, 
     emailSent,
     emailRecipientCount,
     emailRecipientTruncated,
-    deliveryStats: { sent: 0, failed: 0, opened: 0 },
+    deliveryStats: { ...pushDelivery, opened: 0 },
   };
 
   if (emailSendError) {
@@ -1869,7 +1908,7 @@ export const sendPushNotification = onCall({ ...replayProtectedCallableOptions, 
 
   await db.collection('notifications').add(notificationRecord);
 
-  return { success: true };
+  return { success: true, pushDelivery };
 });
 
 export const sendEventAnnouncement = onCall({ ...replayProtectedCallableOptions, secrets: ['RESEND_API_KEY'] }, async (request) => {
@@ -1937,26 +1976,27 @@ export const sendEventAnnouncement = onCall({ ...replayProtectedCallableOptions,
     sentByName: callerName,
   };
 
-  let pushSent = false;
+  let pushDelivery: { sent: number; failed: number } | null = null;
   const deliveredChannels = new Set<string>(channels.includes('inApp') ? ['inApp'] : []);
   const failedChannels = new Set<string>();
   if (channels.includes('push')) {
     try {
-      await notifyChurchMembers(churchId, title, body, {
+      pushDelivery = await notifyChurchMembers(churchId, title, body, {
         type: 'eventAnnouncement',
         eventId,
         eventSlug: eventId,
         announcementId: announcementRef.id,
         priority,
       });
-      pushSent = true;
-      deliveredChannels.add('push');
+      if (pushDelivery.sent > 0) deliveredChannels.add('push');
+      if (pushDelivery.failed > 0) failedChannels.add('push');
     } catch (error) {
       console.error('Event announcement push fanout failed:', sanitizedErrorContext(error));
       failedChannels.add('push');
     }
   }
 
+  const pushSent = (pushDelivery?.sent ?? 0) > 0;
   let emailSent = false;
   let emailRecipientCount = 0;
   let emailRecipientTruncated = false;
@@ -2013,6 +2053,7 @@ export const sendEventAnnouncement = onCall({ ...replayProtectedCallableOptions,
     sentAt: FieldValue.serverTimestamp(),
     deliveryStats: {
       pushSent,
+      pushDelivery,
       emailSent,
       emailRecipientCount,
       emailRecipientTruncated,
@@ -2028,6 +2069,7 @@ export const sendEventAnnouncement = onCall({ ...replayProtectedCallableOptions,
     success: true,
     announcementId: announcementRef.id,
     pushSent,
+    pushDelivery,
     emailSent,
     emailRecipientCount,
   };

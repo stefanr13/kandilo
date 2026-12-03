@@ -59,8 +59,31 @@ jobs:
       - name: Cloud Functions emulator tests
         run: npm run test:functions
 
-      - name: Build web app
-        run: npm run build
+      - name: Reject a full web build with missing Firebase settings
+        run: |
+          if npx --no-install vite build > "$RUNNER_TEMP/unconfigured-build.log" 2>&1; then
+            echo "The full app built without Firebase settings."
+            exit 1
+          fi
+          grep -F 'Set the Firebase web configuration' "$RUNNER_TEMP/unconfigured-build.log"
+
+      - name: Build and open the public holding page
+        run: |
+          npm run build:coming-soon
+          node scripts/smoke-built-web.mjs 'Kandilo is preparing for launch.'
+
+      - name: Build and open the full web app
+        env:
+          VITE_FIREBASE_API_KEY: ci-browser-only
+          VITE_FIREBASE_AUTH_DOMAIN: demo-kandilo.invalid
+          VITE_FIREBASE_PROJECT_ID: demo-kandilo
+          VITE_FIREBASE_STORAGE_BUCKET: demo-kandilo.invalid
+          VITE_FIREBASE_MESSAGING_SENDER_ID: '100000000001'
+          VITE_FIREBASE_APP_ID: '1:100000000001:web:feedface'
+          VITE_FIREBASE_APP_CHECK_SITE_KEY: ci-browser-only
+        run: |
+          npm run build
+          node scripts/smoke-built-web.mjs 'Choose your language.'
 
       - name: Build Functions
         run: npm --prefix functions run build

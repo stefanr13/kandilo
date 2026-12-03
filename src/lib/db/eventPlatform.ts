@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/firestore';
 import { callFunction } from '../api/client';
+import { pollWhileVisible } from '../eventPlatform/visiblePolling';
 import {
   EMPTY_EVENT_SETUP_CHECKLIST,
   dateFromFirestore,
@@ -311,7 +312,6 @@ export function subscribeToFeaturedEventPortalsForChurches(
     return () => undefined;
   }
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout>;
   const refresh = async () => {
     try {
       const results: EventPortal[] = [];
@@ -325,12 +325,10 @@ export function subscribeToFeaturedEventPortalsForChurches(
         .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime()));
     } catch (error) {
       if (!stopped) onError?.(error instanceof Error ? error : new Error('Unable to load featured events.'));
-    } finally {
-      if (!stopped) timer = setTimeout(refresh, 60_000);
     }
   };
-  void refresh();
-  return () => { stopped = true; clearTimeout(timer); };
+  const stopPolling = pollWhileVisible(refresh, 60_000);
+  return () => { stopped = true; stopPolling(); };
 }
 
 export function subscribeToEventTicketTiers(eventId: string, callback: (tiers: EventTicketTier[]) => void): () => void {

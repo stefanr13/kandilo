@@ -92,7 +92,7 @@ describe('tax receipt annual batch source scan', () => {
     expect(source).toContain('async function assertSingleReceiptCurrentForPdfDownload');
     expect(source).toContain("assertSingleReceiptMatchesCurrentGivingForAction(receipt, 'downloaded')");
     expect(source).toContain('Tax receipt single-donation download verification failed:');
-    expect(source).toContain("assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid)");
+    expect(source).toContain("assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid)");
 
     const issueStart = source.indexOf('async function issueTaxReceiptForGiving');
     const correctedStart = source.indexOf('async function issueCorrectedTaxReceiptForGiving', issueStart);
@@ -108,14 +108,14 @@ describe('tax receipt annual batch source scan', () => {
     expect(existingReceiptSource).toContain("throw new HttpsError('failed-precondition', 'The existing tax receipt requires review.');");
 
     const emailStart = source.indexOf('async function sendTaxReceiptEmail');
-    const emailEnd = source.indexOf('const update: Record<string, unknown> = {', emailStart);
+    const emailEnd = source.indexOf('await finalizeTaxReceiptEmail(receiptRef, receipt, actorUid', emailStart);
     expect(emailStart).toBeGreaterThan(-1);
     expect(emailEnd).toBeGreaterThan(emailStart);
     const emailSource = source.slice(emailStart, emailEnd);
     expect(emailSource).toContain('await unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(receipt)');
     expect(emailSource.indexOf('await unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(receipt)'))
       .toBeLessThan(emailSource.indexOf('assertStoredOfficialReceiptNumber(receipt);'));
-    const emailGuard = 'await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);';
+    const emailGuard = 'await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);';
     const firstEmailGuard = emailSource.indexOf(emailGuard);
     const secondEmailGuard = emailSource.indexOf(emailGuard, firstEmailGuard + emailGuard.length);
     const lastEmailGuard = emailSource.lastIndexOf(emailGuard);
@@ -272,11 +272,11 @@ describe('tax receipt annual batch source scan', () => {
     expect(reissueReadSource).toContain('voidTaxReceiptInTransaction(\n            tx,\n            receiptRef,');
 
     const emailStart = source.indexOf('async function sendTaxReceiptEmail');
-    const emailEnd = source.indexOf('const update: Record<string, unknown> = {', emailStart);
+    const emailEnd = source.indexOf('await finalizeTaxReceiptEmail(receiptRef, receipt, actorUid', emailStart);
     expect(emailStart).toBeGreaterThan(-1);
     expect(emailEnd).toBeGreaterThan(emailStart);
     const emailSource = source.slice(emailStart, emailEnd);
-    const emailGuard = 'await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);';
+    const emailGuard = 'await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receipt, actorUid);';
     const firstEmailGuard = emailSource.indexOf(emailGuard);
     const secondEmailGuard = emailSource.indexOf(emailGuard, firstEmailGuard + emailGuard.length);
     const lastEmailGuard = emailSource.lastIndexOf(emailGuard);

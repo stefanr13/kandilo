@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   serverTimestamp,
@@ -229,11 +230,17 @@ function directoryProfileFieldsChanged(
 
 export function buildUserProfileRepairPatch(
   current: Record<string, unknown>,
-  data: { displayName: string; photoURL: string | null }
+  data: { displayName: string; photoURL: string | null; email?: string }
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {
     displayName: data.displayName,
   };
+
+  if (data.email) {
+    // Older self-joins could create just a membership timestamp. Fill only missing identity fields.
+    if (!('email' in current)) patch.email = data.email;
+    if (!('createdAt' in current)) patch.createdAt = serverTimestamp();
+  }
 
   if (data.photoURL && isValidOptionalHttpsUrl(data.photoURL)) {
     patch.photoURL = data.photoURL;
@@ -295,7 +302,7 @@ export async function createOrUpdateUserProfile(
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const ref = doc(db, 'users', uid);
-  const snapshot = await getDoc(ref);
+  const snapshot = await getDocFromServer(ref);
   return userProfileFromSnapshot(uid, snapshot);
 }
 
@@ -316,7 +323,7 @@ function userProfileFromSnapshot(uid: string, snapshot: DocumentSnapshot): UserP
       ? data.ministries.filter((value): value is string => typeof value === 'string')
       : [],
     description: data.description ?? '',
-    showInDirectory: data.showInDirectory ?? true,
+    showInDirectory: data.showInDirectory === true,
     taxReceiptLegalName: typeof data.taxReceiptLegalName === 'string' ? data.taxReceiptLegalName : '',
     taxReceiptAddress: mapTaxReceiptAddress(data.taxReceiptAddress),
     fcmTokens: Array.isArray(data.fcmTokens)

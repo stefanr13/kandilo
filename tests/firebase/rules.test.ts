@@ -307,6 +307,16 @@ describe('Firestore rules', () => {
         createdAt: Timestamp.fromDate(new Date('2026-05-17T12:00:00Z')),
       });
     });
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(dbFor(context), 'users/partial-join'), { membershipsUpdatedAt: Timestamp.now() });
+    });
+    const partial = doc(dbFor(verifiedContext('partial-join', 'partial@example.com')), 'users/partial-join');
+    const repaired = { ...userProfile('partial-join', 'partial@example.com'), createdAt: serverTimestamp() };
+    await assertFails(updateDoc(partial, { ...repaired, email: 'someone-else@example.com' }));
+    await assertFails(updateDoc(partial, { ...repaired, createdAt: Timestamp.fromMillis(0) }));
+    await assertSucceeds(updateDoc(partial, repaired));
+    await assertFails(updateDoc(partial, { createdAt: Timestamp.fromMillis(0) }));
+
     const legacyDb = dbFor(verifiedContext('legacy-1', 'legacy@example.com'));
     await assertSucceeds(
       updateDoc(doc(legacyDb, 'users/legacy-1'), {
@@ -400,6 +410,8 @@ describe('Firestore rules', () => {
     await assertFails(getDoc(hiddenMemberRefForMember));
     await assertSucceeds(getDoc(memberRefForAdmin));
     await assertFails(getDoc(hiddenMemberRefForTreasurer));
+    const hiddenMemberForPriest = doc(priestDb, `churches/${CHURCH_ID}/members/member-2`);
+    await assertFails(updateDoc(hiddenMemberForPriest, { showInDirectory: true }));
     await assertFails(getDoc(doc(unauthenticatedContext().firestore(), `churches/${CHURCH_ID}/members/member-1`)));
 
     await assertSucceeds(updateDoc(memberRefForMember, { phone: '555-0100' }));
@@ -1494,6 +1506,13 @@ describe('Firestore rules', () => {
         saleEndsAt: null,
         active: true,
       });
+      await setDoc(doc(adminDb, 'eventPerformers/public-choir'), {
+        eventId: 'serbian-fest', name: 'Choir', subtitle: '', description: '', imageURL: '', links: [], published: true,
+      });
+      await setDoc(doc(adminDb, 'eventScheduleItems/public-concert'), {
+        eventId: 'serbian-fest', title: 'Concert', description: '', startTime: Timestamp.now(), endTime: Timestamp.now(),
+        stage: '', location: '', performerIds: ['public-choir'], imageURL: '', published: true,
+      });
       await setDoc(doc(adminDb, 'eventTicketTiers/tier-inactive'), {
         eventId: 'serbian-fest',
         name: 'Hidden Admission',
@@ -1577,6 +1596,23 @@ describe('Firestore rules', () => {
     const adminDb = dbFor(verifiedContext('admin-1', 'admin@example.com'));
 
     await assertSucceeds(getDoc(doc(publicDb, 'eventPortals/serbian-fest')));
+    await assertFails(getDoc(doc(publicDb, 'eventCampaigns/campaign-public')));
+    await assertFails(getDoc(doc(publicDb, 'eventMenuItems/menu-public')));
+    await assertSucceeds(getDoc(doc(adminDb, 'eventCampaigns/campaign-public')));
+    await assertSucceeds(getDoc(doc(adminDb, 'eventMenuItems/menu-public')));
+    await assertSucceeds(getDoc(doc(publicDb, 'eventPerformers/public-choir')));
+    await assertSucceeds(getDoc(doc(publicDb, 'eventScheduleItems/public-concert')));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), {
+        campaignsEnabled: true, foodDrinkEnabled: true, ticketsEnabled: false,
+        'appearance.showVenue': false, 'appearance.showSchedule': false,
+      });
+    });
+    await assertFails(getDoc(doc(publicDb, 'eventPortals/serbian-fest')));
+    await assertFails(getDoc(doc(publicDb, 'eventTicketTiers/tier-active')));
+    await assertFails(getDoc(doc(publicDb, 'eventPerformers/public-choir')));
+    await assertFails(getDoc(doc(publicDb, 'eventScheduleItems/public-concert')));
+    await assertSucceeds(getDoc(doc(adminDb, 'eventTicketTiers/tier-active')));
     await assertSucceeds(getDoc(doc(publicDb, 'eventCampaigns/campaign-public')));
     await testEnv.withSecurityRulesDisabled(async (context) => {
       await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), { 'appearance.internalNotes': 'private' });
@@ -1586,7 +1622,7 @@ describe('Firestore rules', () => {
     await assertSucceeds(getDoc(doc(publicDb, 'eventMenuItems/menu-public')));
     await assertFails(getDoc(doc(publicDb, 'eventMenuItems/menu-private-notes')));
     await testEnv.withSecurityRulesDisabled(async (context) => {
-      await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), { appearance: DEFAULT_EVENT_APPEARANCE });
+      await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), { ticketsEnabled: true, appearance: DEFAULT_EVENT_APPEARANCE });
     });
 
     await assertFails(getDoc(doc(publicDb, 'eventPortals/public-uid-leak')));

@@ -83,6 +83,9 @@ async function run() {
 
   const churchName = churchDoc.data().name;
   const user = await auth.getUser(uid);
+  if (user.disabled || !user.emailVerified) {
+    throw new Error('An enabled account with a verified email is required for this role.');
+  }
   const now = FieldValue.serverTimestamp();
   const membershipData = {
     userId: uid,

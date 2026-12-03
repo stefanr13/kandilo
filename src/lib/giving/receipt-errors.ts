@@ -13,6 +13,7 @@ export interface ReceiptDeliveryErrorMessages {
   unsupportedJurisdiction: string;
   previouslyReceiptedAckRequired: string;
   partialRefundReview: string;
+  paymentReviewRequired: string;
   singleIncludedInAnnual: string;
   singleGivingChanged: string;
   annualGivingChanged: string;
@@ -61,6 +62,8 @@ export function receiptDeliveryErrorMessage(
       return 'Canadian annual receipts cannot include gifts already covered by individual official receipts. Keep the individual receipts.';
     case 'tax_receipt_previously_receipted_ack_required':
       return messages.previouslyReceiptedAckRequired;
+    case 'payment_review_required':
+      return messages.paymentReviewRequired;
     case 'stripe_partial_refund_review_required':
       return messages.partialRefundReview;
     case 'tax_receipt_single_included_in_annual':

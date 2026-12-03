@@ -12,6 +12,8 @@ const PUBLIC_TAX_RECEIPT_AUDIT_CODES = new Set([
   'resend_api_key_invalid_format',
   'resend_api_key_missing',
   'stripe_full_refund',
+  'stripe_payment_reconciled',
+  'payment_review_required',
   'stripe_full_refund_annual_reissue',
   'stripe_partial_refund_corrected_reissue',
   'stripe_partial_refund_review_required',

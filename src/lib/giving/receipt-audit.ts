@@ -11,6 +11,8 @@ const receiptAuditIssueLabels: Record<string, string> = {
   receipt_send_failed: 'Receipt send failed',
   resend_api_key_invalid_format: 'Email provider key invalid',
   resend_api_key_missing: 'Email provider key missing',
+  stripe_payment_reconciled: 'Payment reconciliation changed receipt eligibility',
+  payment_review_required: 'Payment is under review',
   stripe_full_refund: 'Full refund voided receipt',
   stripe_full_refund_annual_reissue: 'Annual receipt reissued after refund',
   stripe_partial_refund_corrected_reissue: 'Corrected after partial refund',

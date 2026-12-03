@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { DocumentData, FieldValue, Timestamp, Transaction } from 'firebase-admin/firestore';
+import { DocumentData, DocumentSnapshot, FieldValue, Timestamp, Transaction } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { auth, db } from '../shared/firebase';
@@ -112,9 +112,13 @@ export const upsertEventTicketTier = onCall(replayProtectedCallableOptions, asyn
   return { success: true, tierId: tierRef.id };
 });
 
+function netTicketTotal(totalCents: number, refundedCents: number, lostDisputeCents: number): number {
+  return Math.max(0, totalCents - refundedCents - lostDisputeCents);
+}
+
 function issueTickets(tx: Transaction, id: string, purchase: DocumentData): void {
   const now = FieldValue.serverTimestamp();
-  const netTotal = purchase.totalCents - (purchase.refundedCents ?? 0);
+  const netTotal = netTicketTotal(purchase.totalCents, purchase.refundedCents ?? 0, purchase.lostDisputeCents ?? 0);
   for (let index = 0; index < purchase.quantity; index++) {
     const ticketId = `${id}_${index + 1}`;
     const qrToken = randomBytes(32).toString('hex');
@@ -299,12 +303,81 @@ export const getEventTicketPurchase = onCall(appCheckCallableOptions, async (req
   }, purchases: summaries, nextCursor };
 });
 
-function matchesPurchase(object: DocumentData, id: string, purchase: DocumentData): boolean {
+export function matchesPurchase(object: DocumentData, id: string, purchase: DocumentData): boolean {
   const metadata = object.metadata ?? {};
   return metadata.purchaseType === 'event_ticket' && metadata.ticketPurchaseId === id
     && metadata.eventId === purchase.eventId && metadata.churchId === purchase.churchId && metadata.userId === purchase.userId
     && metadata.tierId === purchase.tierId && metadata.quantity === String(purchase.quantity)
     && metadata.amountCents === String(purchase.totalCents) && metadata.currency === purchase.currency.toLowerCase();
+}
+
+/** Apply the operator-verified charge outcome in the same transaction as the review audit. */
+export async function reconcileReviewedTickets(
+  tx: Transaction,
+  snapshot: DocumentSnapshot,
+  amounts: { refundedCents: number; lostDisputeCents: number }
+): Promise<void> {
+  const purchase = snapshot.data();
+  if (!purchase || purchase.stripeFinancialReview !== true) {
+    throw new HttpsError('failed-precondition', 'This ticket purchase is no longer awaiting financial review.');
+  }
+  const { quantity, tierId, eventId, churchId, totalCents } = purchase;
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 50 || !Number.isSafeInteger(totalCents) || totalCents <= 0
+    || [amounts.refundedCents, amounts.lostDisputeCents].some((value) => !Number.isSafeInteger(value) || value < 0 || value > totalCents)) {
+    throw new HttpsError('failed-precondition', 'Check this purchase quantity and charge amounts before resolving the review.');
+  }
+  const inventoryRef = db.collection(INVENTORY).doc(tierId);
+  const [inventory, tickets] = await Promise.all([
+    tx.get(inventoryRef), tx.get(db.collection('eventTickets').where('purchaseId', '==', snapshot.id)),
+  ]);
+  const sold = nonnegativeCount(inventory.get('sold'));
+  const reserved = nonnegativeCount(inventory.get('reserved'));
+  const heldSold = purchase.soldAllocated === true ? quantity : 0;
+  const heldReserved = purchase.reservationActive === true ? quantity : 0;
+  if (!inventory.exists || inventory.get('eventId') !== eventId || heldSold > sold || heldReserved > reserved || (heldSold && heldReserved)
+    || (!tickets.empty && tickets.size !== quantity) || (tickets.empty && heldSold)
+    || tickets.docs.some((ticket) => ticket.get('eventId') !== eventId || ticket.get('tierId') !== tierId || ticket.get('userId') !== purchase.userId)) {
+    throw new HttpsError('failed-precondition', 'Ticket and inventory records disagree. Reconcile the purchase inventory before resolving the review.');
+  }
+  const netTotal = netTicketTotal(totalCents, amounts.refundedCents, amounts.lostDisputeCents);
+  const nextReserved = reserved - heldReserved;
+  const nextSold = sold - heldSold + (netTotal > 0 ? quantity : 0);
+  if (netTotal > 0 && !heldSold) {
+    const [event, church, tier] = await tx.getAll(db.collection('eventPortals').doc(eventId), db.collection('churches').doc(churchId),
+      db.collection('eventTicketTiers').doc(tierId));
+    const end = event.get('endsAt');
+    if (church.get('isActive') !== true || event.get('churchId') !== churchId || event.get('slug') !== eventId
+      || event.get('status') !== 'published' || event.get('ticketsEnabled') !== true || !(end instanceof Timestamp) || end.toMillis() <= Date.now()) {
+      throw new HttpsError('failed-precondition', 'Admission is closed. Reconcile the remaining charge with the buyer before restoring tickets.');
+    }
+    const capacity = tier.get('capacity');
+    if (!tier.exists || tier.get('eventId') !== eventId || (capacity !== null && (!Number.isSafeInteger(capacity) || nextReserved + nextSold > capacity))) {
+      throw new HttpsError('failed-precondition', 'There is insufficient verified capacity. Reconcile the buyer’s payment or adjust the tier capacity first.');
+    }
+  }
+
+  const now = FieldValue.serverTimestamp();
+  if (netTotal > 0 && tickets.empty) issueTickets(tx, snapshot.id, { ...purchase, ...amounts });
+  tickets.docs.forEach((ticket, index) => {
+    let status = 'refunded';
+    if (netTotal > 0) {
+      const previous = ticket.get('status') === 'payment_review_required' ? ticket.get('statusBeforeFinancialReview') : ticket.get('status');
+      if (!['refunded', 'paid', 'checked_in'].includes(previous)) {
+        throw new HttpsError('failed-precondition', 'A ticket has a separate admission restriction. Review its status before restoring it.');
+      }
+      status = previous === 'checked_in' || nonnegativeCount(ticket.get('scanCount')) > 0 ? 'checked_in' : 'paid';
+    }
+    tx.update(ticket.ref, {
+      status, statusBeforeFinancialReview: FieldValue.delete(), updatedAt: now,
+      totalCents: Math.floor(netTotal / quantity) + (index < netTotal % quantity ? 1 : 0),
+    });
+  });
+  if (nextReserved !== reserved || nextSold !== sold) tx.update(inventoryRef, { reserved: nextReserved, sold: nextSold, updatedAt: now });
+  tx.update(snapshot.ref, {
+    ...amounts, status: netTotal === 0 ? 'refunded' : netTotal === totalCents ? 'completed' : 'partially_refunded',
+    soldAllocated: netTotal > 0, reservationActive: false, stripeFinancialReview: FieldValue.delete(),
+    statusBeforeFinancialReview: FieldValue.delete(), reviewReason: FieldValue.delete(), updatedAt: now,
+  });
 }
 
 /** Call only after verifying Stripe's webhook signature, or with a session retrieved server-side. */
@@ -329,26 +402,39 @@ export async function handleEventTicketStripeEvent(event: DocumentData): Promise
       tx.set(auditRef, { ...auditRecord, result: 'ticket_mismatch' });
       return;
     }
+    const paymentIntentId = stripeObjectId(object.payment_intent);
+    if (isRefund && (typeof object.id !== 'string' || !object.id || !paymentIntentId
+      || (purchase.stripePaymentIntentId && purchase.stripePaymentIntentId !== paymentIntentId))) {
+      tx.set(auditRef, { ...auditRecord, result: 'ticket_payment_mismatch' });
+      return;
+    }
+    const now = FieldValue.serverTimestamp();
+    if (isRefund && purchase.stripeFinancialReview === true) {
+      // A hold may have opened since the webhook's initial review lookup.
+      // Advance the purchase version so a concurrent resolution rechecks Stripe.
+      tx.update(snap.ref, { updatedAt: now });
+      tx.set(auditRef, { ...auditRecord, status: 'payment_review_required', churchId: purchase.churchId,
+        stripeChargeId: object.id, stripePaymentIntentId: paymentIntentId, livemode: purchase.livemode, processedAt: now });
+      return;
+    }
+    if (purchase.stripeFinancialReview === true) {
+      tx.set(auditRef, { ...auditRecord, result: 'payment_review_required' });
+      return;
+    }
     const inventoryRef = db.collection(INVENTORY).doc(purchase.tierId);
     const inventory = (await tx.get(inventoryRef)).data() ?? {};
     const reserved = nonnegativeCount(inventory.reserved);
     const sold = nonnegativeCount(inventory.sold);
-    const now = FieldValue.serverTimestamp();
     const update: DocumentData = { updatedAt: now };
     if (isRefund) {
-      const paymentIntentId = stripeObjectId(object.payment_intent);
-      if (!paymentIntentId || (purchase.stripePaymentIntentId && purchase.stripePaymentIntentId !== paymentIntentId)) {
-        tx.set(auditRef, { ...auditRecord, result: 'ticket_payment_mismatch' });
-        return;
-      }
       const refunded = Math.min(purchase.totalCents, nonnegativeCount(object.amount_refunded));
       if (refunded <= (purchase.refundedCents ?? 0)) { tx.set(auditRef, { ...auditRecord, result: 'duplicate_refund' }); return; }
-      const fullyRefunded = refunded === purchase.totalCents;
+      const remainder = netTicketTotal(purchase.totalCents, refunded, purchase.lostDisputeCents ?? 0);
+      const fullyRefunded = remainder === 0;
       const ticketDocs = await tx.get(db.collection('eventTickets').where('purchaseId', '==', id));
       update.refundedCents = refunded;
       update.stripePaymentIntentId = paymentIntentId;
       update.status = fullyRefunded ? 'refunded' : ticketDocs.empty ? purchase.status : 'partially_refunded';
-      const remainder = purchase.totalCents - refunded;
       ticketDocs.docs.forEach((doc, index) => tx.update(doc.ref, {
         ...(fullyRefunded ? { status: 'refunded' } : {}),
         totalCents: Math.floor(remainder / purchase.quantity) + (index < remainder % purchase.quantity ? 1 : 0), updatedAt: now,
@@ -365,7 +451,6 @@ export async function handleEventTicketStripeEvent(event: DocumentData): Promise
       }
     } else {
       update.stripeSessionId = object.id;
-      const paymentIntentId = stripeObjectId(object.payment_intent);
       if (paymentIntentId) update.stripePaymentIntentId = paymentIntentId;
       if (['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type)) {
         if (object.payment_status !== 'paid') {

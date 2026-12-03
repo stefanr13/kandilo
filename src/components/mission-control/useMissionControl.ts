@@ -297,9 +297,7 @@ export function useMissionControl(): MissionControlState {
         email,
         role: assignRole,
       });
-      setAssignResult(
-        `${result.email} assigned as ${result.role}.${result.emailVerified ? '' : ' They must verify their email before signing in.'}`
-      );
+      setAssignResult(`${result.email} assigned as ${result.role}.`);
       setAssignEmail('');
       await loadStats();
     } catch (error) {

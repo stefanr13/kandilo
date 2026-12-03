@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { Language } from '../../types';
+import { getExtraCopy } from '../../localization/extra';
 import {
   deleteEventMenuItem,
   getEventDashboardMetrics,
@@ -163,6 +164,7 @@ function portalToForm(portal: EventPortal | null) {
 
 export default function ManagementEventPlatformTab({
   churchId,
+  language,
   isAdminOrPriest,
 }: ManagementEventPlatformTabProps) {
   const [portals, setPortals] = useState<EventPortal[]>([]);
@@ -400,13 +402,13 @@ export default function ManagementEventPlatformTab({
         channels: announcement.channels,
       });
       const pushLabel = announcement.channels.includes('push')
-        ? (result.pushSent ? 'sent' : 'failed')
+        ? getExtraCopy(language).management.notifications.pushResult(result.pushDelivery)
         : 'not selected';
       const emailLabel = announcement.channels.includes('email')
         ? (result.emailSent ? `${result.emailRecipientCount} recipients` : 'failed or no recipients')
         : 'not selected';
       setMessage(
-        `Announcement posted. Email: ${emailLabel}. Push: ${pushLabel}.`
+        `Announcement saved. Email: ${emailLabel}. Push: ${pushLabel}`
       );
       setAnnouncement((current) => ({ ...current, title: '', body: '' }));
     } catch (error) {
@@ -826,7 +828,11 @@ export default function ManagementEventPlatformTab({
             <div className="space-y-5">
               <h3 className="text-2xl font-black tracking-tight text-gray-950">Event basics</h3>
               <div className="grid gap-4 md:grid-cols-2">
-                <input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value, slug: form.slug || slugFromTitle(event.target.value) || '' })} placeholder="Serbian Fest" className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
+                <input value={form.title} onChange={(event) => {
+                  const title = event.target.value;
+                  const autoSlug = !form.id && (!form.slug || form.slug === slugFromTitle(form.title));
+                  setForm({ ...form, title, slug: autoSlug ? slugFromTitle(title) ?? '' : form.slug });
+                }} placeholder="Serbian Fest" className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
                 <input value={form.slug} onChange={(event) => setForm({ ...form, slug: event.target.value })} disabled={slugLocked} placeholder="serbian-fest-2026" className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold disabled:text-gray-400" />
                 <input type="datetime-local" value={form.startsAt} onChange={(event) => setForm({ ...form, startsAt: event.target.value })} className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
                 <input type="datetime-local" value={form.endsAt} onChange={(event) => setForm({ ...form, endsAt: event.target.value })} className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />

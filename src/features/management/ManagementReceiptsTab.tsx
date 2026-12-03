@@ -5,7 +5,7 @@ import type { TaxReceiptIssuanceState } from '../../domain/church';
 import type { FirestoreGivingRecord, FirestoreTaxReceiptSummaryRecord } from '../../lib/db/giving';
 import { getReceiptYear, getRecentClosedReceiptYears, isClosedReceiptYear } from '../../lib/giving/receipt-year';
 import { receiptDeliveryErrorMessage, type ReceiptDeliveryErrorMessages } from '../../lib/giving/receipt-errors';
-import { givingHasCorrectablePartialRefundMetadata } from '../../lib/giving/refund-metadata';
+import { givingHasCorrectablePartialRefundMetadata, reversedAmountCents } from '../../lib/giving/refund-metadata';
 import { formatTaxReceiptAmount, normalizedTaxReceiptCurrency } from '../../lib/giving/receipt-currency';
 import { getExtraCopy } from '../../localization/extra';
 import {
@@ -89,7 +89,7 @@ function eligibleAmountAfterRefund(amountCents: number, refundedAmountCents: num
 }
 
 function givingRefundedAmount(record: FirestoreGivingRecord): number {
-  return clampRefundedAmount(record.amountCents, record.stripeAmountRefundedCents);
+  return clampRefundedAmount(record.amountCents, reversedAmountCents(record));
 }
 
 function formatDate(record: FirestoreGivingRecord): string {
@@ -131,6 +131,7 @@ export default function ManagementReceiptsTab({
 }: ManagementReceiptsTabProps) {
   const t = getExtraCopy(language).management.receipts;
   const receiptDeliveryErrorMessages: ReceiptDeliveryErrorMessages = {
+    paymentReviewRequired: getExtraCopy(language).giving.paymentReviewRequired,
     fallback: t.sendError,
     emailNotConfigured: t.emailNotConfigured,
     emailInvalidConfiguration: t.emailInvalidConfiguration,

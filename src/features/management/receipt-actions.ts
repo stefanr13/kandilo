@@ -218,7 +218,7 @@ export function annualReceiptActionAvailability(
   const summaryReissueAvailable = Boolean(
     !unsupportedJurisdiction
     && summaryVoided
-    && summary?.voidReason === FULL_REFUND_VOID_REASON
+    && (summary?.voidReason === FULL_REFUND_VOID_REASON || summary?.voidReason === 'stripe_payment_reconciled')
     && candidateHasEligibleGiving
     && !candidateNeedsReview
     && !candidateHasMixedCurrency

@@ -15,6 +15,7 @@ import {
 } from './constants';
 import {
   annualTaxReceiptDocId,
+  annualFinancialDigest,
   annualGivingAmountSummary,
   annualGivingIncludesPreviouslyReceiptedEvidence,
   annualPublicDonorIdentity,
@@ -119,11 +120,14 @@ export async function persistTaxReceiptIssueFailureForGiving(
   giving: FirebaseFirestore.DocumentData,
   error: unknown
 ): Promise<void> {
-  const update = taxReceiptIssueFailureGivingUpdate(giving, error);
-  if (!update) {
-    return;
-  }
-  await givingRef.update(update).catch(() => undefined);
+  await db.runTransaction(async (tx) => {
+    const current = (await tx.get(givingRef)).data();
+    if (!current || current.status !== 'completed' || current.taxReceiptCorrectionRequired !== giving.taxReceiptCorrectionRequired
+      || current.stripeRefundStatus !== giving.stripeRefundStatus || current.taxReceiptStatus === 'voided'
+      || current.taxReceiptId !== giving.taxReceiptId || current.taxReceiptStatus !== giving.taxReceiptStatus) return;
+    const update = taxReceiptIssueFailureGivingUpdate(current, error);
+    if (update) tx.set(givingRef, update, { merge: true });
+  }).catch(() => undefined);
 }
 
 export async function persistAnnualTaxReceiptIssueFailureSummary(
@@ -168,7 +172,7 @@ export async function persistAnnualTaxReceiptIssueFailureSummary(
     }
 
     const summaryDocId = correctedAnnual
-      ? correctedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput)
+      ? correctedAnnualTaxReceiptDocId(churchId, userId, year, await annualFinancialDigest(churchId, userId, year, amounts.correctionDigestInput))
       : annualTaxReceiptDocId(churchId, userId, year);
     const currency = assertAnnualGivingSingleCurrency(validGiving);
     const user = userSnap.data() ?? {};
@@ -211,7 +215,10 @@ export async function persistAnnualTaxReceiptIssueFailureSummary(
       return;
     }
 
-    await db.collection(TAX_RECEIPT_SUMMARIES_COLLECTION).doc(summaryDocId).set(summary, { merge: true });
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(db.collection('taxReceipts').doc(summaryDocId))).exists) return;
+      tx.set(db.collection(TAX_RECEIPT_SUMMARIES_COLLECTION).doc(summaryDocId), summary, { merge: true });
+    });
   } catch {
     // Preserve the original callable failure; this mirror is retry/help text only.
   }

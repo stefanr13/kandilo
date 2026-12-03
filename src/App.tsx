@@ -6,8 +6,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import ErrorBoundary from './components/ErrorBoundary';
 import AppLoadingScreen from './components/app/AppLoadingScreen';
-import ComingSoonScreen from './components/app/ComingSoonScreen';
-import { COMING_SOON_ENABLED } from './config/features';
 import { useAuth } from './hooks/useAuth';
 import { usePendingInvitation } from './hooks/usePendingInvitation';
 import { getExtraCopy } from './localization/extra';
@@ -25,10 +23,6 @@ const AuthenticatedApp = lazy(() => import('./components/app/AuthenticatedApp'))
 const EventPortalScreen = lazy(() => import('./components/events/EventPortalScreen'));
 
 export default function App() {
-  if (COMING_SOON_ENABLED) {
-    return <ComingSoonScreen />;
-  }
-
   const { user, loading: authLoading, isSuperAdmin } = useAuth();
   const [language, setLanguage] = useState<Language>('English');
   const { pendingInvitationId, clearPendingInvitation } = usePendingInvitation();

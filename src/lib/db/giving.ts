@@ -15,7 +15,7 @@ import { assignedTaxReceiptNumber } from '../giving/receipt-number';
 
 const ANONYMOUS_DONOR_LABEL = 'Anonymous donor';
 
-export type GivingStatus = 'creating' | 'pending' | 'completed' | 'failed' | 'refunded' | 'unknown';
+export type GivingStatus = 'creating' | 'pending' | 'completed' | 'failed' | 'refunded' | 'payment_review_required' | 'unknown';
 export type TaxReceiptStatus = 'not_configured' | 'ready' | 'issued' | 'sent' | 'error' | 'voided' | 'unknown';
 
 export interface FirestoreGivingRecord {
@@ -36,6 +36,7 @@ export interface FirestoreGivingRecord {
   status: GivingStatus;
   stripeRefundStatus: string;
   stripeAmountRefundedCents: number;
+  stripeDisputeLostCents?: number;
   createdAt: Date | null;
   completedAt: Date | null;
   taxReceiptId: string;
@@ -156,7 +157,7 @@ export async function getGivingStatus(givingId: string): Promise<GivingStatus> {
     }
 
     const status = snap.data().status;
-    return status === 'creating' || status === 'pending' || status === 'completed' || status === 'failed' || status === 'refunded'
+    return status === 'creating' || status === 'pending' || status === 'completed' || status === 'failed' || status === 'refunded' || status === 'payment_review_required'
       ? status
       : 'unknown';
   } catch {
@@ -182,7 +183,7 @@ function toDate(value: unknown): Date | null {
 }
 
 function toGivingStatus(value: unknown): GivingStatus {
-  return value === 'creating' || value === 'pending' || value === 'completed' || value === 'failed' || value === 'refunded'
+  return value === 'creating' || value === 'pending' || value === 'completed' || value === 'failed' || value === 'refunded' || value === 'payment_review_required'
     ? value
     : 'unknown';
 }
@@ -277,8 +278,8 @@ export function mapGivingRecord(d: { id: string; data: () => Record<string, unkn
     anonymous,
     status: toGivingStatus(data.status),
     stripeRefundStatus: typeof data.stripeRefundStatus === 'string' ? data.stripeRefundStatus : '',
-    stripeAmountRefundedCents:
-      typeof data.stripeAmountRefundedCents === 'number' ? data.stripeAmountRefundedCents : 0,
+    stripeAmountRefundedCents: typeof data.stripeAmountRefundedCents === 'number' ? data.stripeAmountRefundedCents : 0,
+    stripeDisputeLostCents: typeof data.stripeDisputeLostCents === 'number' ? data.stripeDisputeLostCents : 0,
     createdAt: toDate(data.createdAt),
     completedAt: toDate(data.completedAt),
     taxReceiptId: typeof data.taxReceiptId === 'string' ? data.taxReceiptId : '',
