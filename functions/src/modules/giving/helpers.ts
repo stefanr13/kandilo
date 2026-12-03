@@ -3,7 +3,7 @@ import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { db } from '../../shared/firebase';
 import { sanitizedErrorContext } from '../../shared/logging';
-import { PUBLIC_TAX_RECEIPT_NUMBER_FALLBACK } from '../../shared/taxReceiptPdf';
+import { PUBLIC_TAX_RECEIPT_NUMBER_FALLBACK, TAX_RECEIPT_PDF_TEMPLATE_VERSION } from '../../shared/taxReceiptPdf';
 import { publicTaxReceiptAuditCode } from '../../shared/taxReceiptAudit';
 import { assertMaxLength } from '../../shared/validation';
 import {
@@ -46,7 +46,7 @@ export {
 } from './checkout-helpers';
 type TaxReceiptSettings = {
   enabled: boolean;
-  jurisdiction: 'US';
+  jurisdiction: 'US' | 'CA';
   eligibilityConfirmed: boolean;
   organizationName: string;
   organizationAddress: string;
@@ -211,7 +211,7 @@ export function publicTaxReceiptNumber(value: unknown): string {
     : PUBLIC_TAX_RECEIPT_NUMBER_FALLBACK;
 }
 
-function storedOfficialReceiptNumber(value: unknown): string {
+export function storedOfficialReceiptNumber(value: unknown): string {
   const receiptNumber = typeof value === 'string' ? value.trim().slice(0, 120) : '';
   return receiptNumber.toLowerCase() === PUBLIC_TAX_RECEIPT_NUMBER_FALLBACK ? '' : receiptNumber;
 }
@@ -399,7 +399,7 @@ export function parseTaxReceiptSettings(church: FirebaseFirestore.DocumentData):
   if (settings.enabled !== true) {
     return null;
   }
-  if (settings.jurisdiction !== 'US') {
+  if (settings.jurisdiction !== 'US' && settings.jurisdiction !== 'CA') {
     throw new HttpsError(
       'failed-precondition',
       CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER,
@@ -439,17 +439,30 @@ export function parseTaxReceiptSettings(church: FirebaseFirestore.DocumentData):
     );
   }
 
+  if (settings.jurisdiction === 'CA' && (
+    optionalTrimmedString(church.country, 10).toUpperCase() !== 'CA'
+    || !/^[0-9]{9}RR[0-9]{4}$/.test(taxId)
+    || !optionalTrimmedString(settings.receiptIssueLocation, 120)
+    || !optionalTrimmedString(settings.authorizedSignerName, 160)
+    || settings.secureElectronicSignatureConfigured !== true
+    || settings.receiptCopiesRetentionConfirmed !== true
+  )) {
+    throw new HttpsError('failed-precondition', CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER,
+      { errorCode: TAX_RECEIPT_SETUP_REQUIRED_CODE });
+  }
+
   return {
     enabled: true,
-    jurisdiction: 'US',
+    jurisdiction: settings.jurisdiction,
     eligibilityConfirmed: true,
     organizationName,
     organizationAddress,
     taxId,
     receiptPrefix: optionalTrimmedString(settings.receiptPrefix, 40),
     goodsServicesStatement:
-      optionalTrimmedString(settings.goodsServicesStatement, 500)
-      || DEFAULT_TAX_GOODS_SERVICES_STATEMENT,
+      settings.jurisdiction === 'CA'
+        ? 'No advantage was provided in exchange for this gift. Advantage amount: CAD $0.00.'
+        : optionalTrimmedString(settings.goodsServicesStatement, 500) || DEFAULT_TAX_GOODS_SERVICES_STATEMENT,
     autoIssue: settings.autoIssue !== false,
     annualPreparationEnabled: settings.annualPreparationEnabled === true,
     annualAutoEmailEnabled:
@@ -1233,7 +1246,14 @@ export function taxReceiptRecordIsCorrected(receipt: Record<string, unknown>): b
 
 function unsupportedOfficialReceiptDeliveryJurisdiction(receipt: Record<string, unknown>): string {
   const jurisdiction = optionalTrimmedString(receipt.jurisdiction, 10).toUpperCase();
-  return jurisdiction && jurisdiction !== 'US' ? jurisdiction : '';
+  // Historical Canadian drafts must never become official receipts through a retry.
+  if (jurisdiction === 'CA' && receipt.pdfTemplateVersion !== TAX_RECEIPT_PDF_TEMPLATE_VERSION) {
+    return 'CA';
+  }
+  if (jurisdiction === 'CA' && receipt.kind === 'annual' && receipt.includesPreviouslyReceipted === true) {
+    return 'CA';
+  }
+  return jurisdiction && jurisdiction !== 'US' && jurisdiction !== 'CA' ? jurisdiction : '';
 }
 
 function unsupportedChurchReceiptSetupJurisdiction(church: FirebaseFirestore.DocumentData): string {
@@ -1243,7 +1263,7 @@ function unsupportedChurchReceiptSetupJurisdiction(church: FirebaseFirestore.Doc
   }
 
   const jurisdiction = optionalTrimmedString((raw as Record<string, unknown>).jurisdiction, 10).toUpperCase();
-  return jurisdiction && jurisdiction !== 'US' ? jurisdiction : '';
+  return jurisdiction && jurisdiction !== 'US' && jurisdiction !== 'CA' ? jurisdiction : '';
 }
 
 export async function unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(
@@ -1259,6 +1279,10 @@ export async function unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(
     return '';
   }
   const churchSnap = await db.collection('churches').doc(churchId).get();
+  const currentSettings = churchSnap.data()?.taxReceiptSettings;
+  if (currentSettings?.jurisdiction === 'CA' && receipt.jurisdiction !== 'CA') {
+    return 'CA';
+  }
   return churchSnap.exists ? unsupportedChurchReceiptSetupJurisdiction(churchSnap.data() ?? {}) : '';
 }
 

@@ -7,6 +7,7 @@ const expectedStripeApiVersion = '2026-04-22.dahlia';
 const expectedStripeWebhookUrl = `https://us-central1-${expectedProjectId}.cloudfunctions.net/stripeWebhook`;
 const requiredWebhookEvents = [
   'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
   'checkout.session.expired',
   'checkout.session.async_payment_failed',
   'charge.refunded',

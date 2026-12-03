@@ -7,6 +7,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/firestore';
 import { ChurchSummary, mapChurchSummary } from '../../domain/church';
+import { callFunction } from '../api/client';
 import { listActiveChurches } from '../api/churches';
 
 export async function listAllChurches(): Promise<ChurchSummary[]> {
@@ -23,7 +24,7 @@ export async function getChurchById(churchId: string): Promise<ChurchSummary | n
 }
 
 /**
- * Subscribes to the church document and calls back with the full ChurchSummary
+ * Subscribes to the public parish profile and calls back with display settings
  * on every change. Returns an unsubscribe function.
  */
 export function subscribeToChurch(
@@ -31,9 +32,22 @@ export function subscribeToChurch(
   onData: (church: ChurchSummary | null) => void,
   onError?: (error: Error) => void
 ): () => void {
-  return onSnapshot(doc(db, 'churches', churchId), (snap) => {
-    onData(snap.exists() ? mapChurchSummary(snap.id, snap.data()) : null);
-  }, onError);
+  let active = true;
+  let initializing = false;
+  const stop = onSnapshot(doc(db, 'churches', churchId, 'public', 'profile'), (snap) => {
+    if (snap.exists()) {
+      onData(mapChurchSummary(churchId, snap.data()));
+    } else if (!initializing) {
+      initializing = true;
+      void callFunction('initializePublicChurchProfile', { churchId }).catch((error) => {
+        if (active) { onData(null); onError?.(error); }
+      });
+    }
+  }, (error) => {
+    onData(null);
+    if (error.code !== 'permission-denied') onError?.(error);
+  });
+  return () => { active = false; stop(); };
 }
 
 /**

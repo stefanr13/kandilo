@@ -177,7 +177,9 @@ function printPlan() {
   console.log('');
   console.log('Before deploy/live receipt smoke testing, finish native return links and verify Stripe account activation, receipt email domain readiness, and the live Dashboard webhook separately with:');
   console.log('npm run configure:native-links -- --status');
+  console.log('# Google Play: use the App signing key certificate SHA-256 from Play Console.');
   console.log('npm run configure:native-links -- --apple-team-id TEAMID1234 --android-sha256 AA:BB:...:99');
+  console.log('# Direct APK distribution: use the local keystore only when it signs the installed APK.');
   console.log('npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore');
   console.log('npm run configure:native-links -- --apple-team-id TEAMID1234 --android-from-release-keystore');
   console.log('STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-account-live');

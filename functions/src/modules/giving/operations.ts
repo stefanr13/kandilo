@@ -1,3 +1,4 @@
+import { assertCanadianAnnualReceiptDoesNotDuplicateGifts, loadCanadianReceiptSigner } from '../../shared/canadianReceiptSigning';
 import { FieldPath, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -123,6 +124,7 @@ import {
   timestampOrNow,
   unsupportedOfficialReceiptDeliveryJurisdictionForReceipt,
   unsupportedOfficialReceiptDeliveryMessage,
+  storedOfficialReceiptNumber,
   upsertAnnualReceiptSummary,
   validExistingAnnualTaxReceipt,
 } from './helpers';
@@ -302,7 +304,11 @@ export async function issueTaxReceiptForGiving(
       throw new HttpsError('failed-precondition', 'Donation amount is invalid.');
     }
 
+    await loadCanadianReceiptSigner(churchId, settings);
     const currency = assertGivingCurrencyForTaxReceipt(giving);
+    if (settings.jurisdiction === 'CA' && currency !== 'CAD') {
+      throw new HttpsError('failed-precondition', 'Canadian receipts require donations recorded in CAD.');
+    }
     const receivedAt = timestampOrNow(giving.completedAt ?? giving.createdAt);
     const issuedAt = Timestamp.now();
     const receivedDate = datePartsForReceipt(receivedAt, church.timezone);
@@ -515,7 +521,11 @@ export async function issueCorrectedTaxReceiptForGiving(
       );
     }
 
+    await loadCanadianReceiptSigner(churchId, settings);
     const currency = assertGivingCurrencyForTaxReceipt(giving);
+    if (settings.jurisdiction === 'CA' && currency !== 'CAD') {
+      throw new HttpsError('failed-precondition', 'Canadian receipts require donations recorded in CAD.');
+    }
     const receivedAt = timestampOrNow(giving.completedAt ?? giving.createdAt);
     const issuedAt = Timestamp.now();
     const receivedDate = datePartsForReceipt(receivedAt, church.timezone);
@@ -586,6 +596,8 @@ export async function issueCorrectedTaxReceiptForGiving(
       issuedBy,
       correctionForGivingId: givingRef.id,
       correctionForReceiptId: originalReceiptId || null,
+      replacesReceiptNumbers: originalReceiptSnap?.exists
+        ? [storedOfficialReceiptNumber(originalReceiptSnap.data()?.receiptNumber)].filter(Boolean) : [],
       correctionSourceReason: STRIPE_PARTIAL_REFUND_CORRECTED_REASON,
       correctedAt: now,
       correctedBy: issuedBy,
@@ -1044,7 +1056,7 @@ function assertTaxReceiptPdfRenderableReceipt(
   }
 
   const currency = normalizedTaxReceiptCurrency(receipt.currency);
-  if (!currency) {
+  if (!currency || (receipt.jurisdiction === 'CA' && currency !== 'CAD')) {
     throw new HttpsError(
       'failed-precondition',
       'Tax receipt currency is missing or unsupported for official PDF delivery.',
@@ -1303,6 +1315,7 @@ export async function issueCorrectedAnnualTaxReceiptForDonor(
     );
   }
 
+  await loadCanadianReceiptSigner(churchId, settings);
   const annualGivingDocs = await loadAnnualGivingDocs(churchId, userId, year, church.timezone);
   if (annualGivingDocs.length === 0) {
     throw new HttpsError('failed-precondition', 'No completed donations were found for this donor and year.');
@@ -1340,12 +1353,16 @@ export async function issueCorrectedAnnualTaxReceiptForDonor(
       churchId,
       userId
     );
+    assertCanadianAnnualReceiptDoesNotDuplicateGifts(settings.jurisdiction, includesPreviouslyReceipted);
     requireAnnualPreviouslyReceiptedAcknowledgement(
       includesPreviouslyReceipted,
       acknowledgePreviouslyReceipted
     );
 
     const currency = assertAnnualGivingSingleCurrency(validGiving);
+    if (settings.jurisdiction === 'CA' && currency !== 'CAD') {
+      throw new HttpsError('failed-precondition', 'Canadian receipts require donations recorded in CAD.');
+    }
     const correctedReceiptRef = db
       .collection(TAX_RECEIPTS_COLLECTION)
       .doc(correctedAnnualTaxReceiptDocId(churchId, userId, year, amounts.correctionDigestInput));
@@ -1477,6 +1494,9 @@ export async function issueCorrectedAnnualTaxReceiptForDonor(
       issuedDateLabel: issuedDate.label,
       issuedBy,
       correctionForReceiptId: originalReceiptSnap.exists ? originalReceiptRef.id : null,
+      replacesReceiptNumbers: [...new Set([...priorAnnualReceiptSnaps.values()]
+        .filter((snap) => validExistingAnnualTaxReceipt(snap.data() ?? {}, churchId, userId, year))
+        .map((snap) => storedOfficialReceiptNumber(snap.data()?.receiptNumber)).filter(Boolean))],
       correctionSourceReason: STRIPE_PARTIAL_REFUND_CORRECTED_REASON,
       correctedAt: now,
       correctedBy: issuedBy,
@@ -1807,6 +1827,7 @@ export async function issueAnnualTaxReceiptForDonor(
     );
   }
 
+  await loadCanadianReceiptSigner(churchId, settings);
   const annualGivingDocs = await loadAnnualGivingDocs(churchId, userId, year, church.timezone);
   if (annualGivingDocs.length === 0) {
     throw new HttpsError('failed-precondition', 'No completed donations were found for this donor and year.');
@@ -1897,12 +1918,16 @@ export async function issueAnnualTaxReceiptForDonor(
       churchId,
       userId
     );
+    assertCanadianAnnualReceiptDoesNotDuplicateGifts(settings.jurisdiction, includesPreviouslyReceipted);
     requireAnnualPreviouslyReceiptedAcknowledgement(
       includesPreviouslyReceipted,
       acknowledgePreviouslyReceipted
     );
 
     const currency = assertAnnualGivingSingleCurrency(validGiving);
+    if (settings.jurisdiction === 'CA' && currency !== 'CAD') {
+      throw new HttpsError('failed-precondition', 'Canadian receipts require donations recorded in CAD.');
+    }
     const amounts = annualGivingAmountSummary(validGiving);
     const amountCents = amounts.amountCents;
     const reissueForFullRefund = primaryReceiptVoided || primaryReceiptNeedsFullRefundVoid;
@@ -2033,6 +2058,8 @@ export async function issueAnnualTaxReceiptForDonor(
       issuedDateLabel: issuedDate.label,
       issuedBy,
       correctionForReceiptId: reissueForFullRefund ? receiptRef.id : null,
+      replacesReceiptNumbers: reissueForFullRefund
+        ? [storedOfficialReceiptNumber(primaryReceipt.receiptNumber)].filter(Boolean) : [],
       correctionSourceReason: reissueForFullRefund ? STRIPE_FULL_REFUND_ANNUAL_REISSUE_REASON : null,
       correctedAt: reissueForFullRefund ? now : null,
       correctedBy: reissueForFullRefund ? issuedBy : null,
@@ -2138,7 +2165,7 @@ function annualReceiptPreparationOptedIn(church: FirebaseFirestore.DocumentData)
   }
   const settings = raw as Record<string, unknown>;
   return settings.enabled === true
-    && settings.jurisdiction === 'US'
+    && (settings.jurisdiction === 'US' || settings.jurisdiction === 'CA')
     && settings.annualPreparationEnabled === true;
 }
 
@@ -2149,7 +2176,7 @@ function annualReceiptAutoEmailOptedIn(church: FirebaseFirestore.DocumentData): 
   }
   const settings = raw as Record<string, unknown>;
   return settings.enabled === true
-    && settings.jurisdiction === 'US'
+    && (settings.jurisdiction === 'US' || settings.jurisdiction === 'CA')
     && settings.annualPreparationEnabled === true
     && settings.annualAutoEmailEnabled === true;
 }
@@ -2235,8 +2262,20 @@ async function prepareAnnualTaxReceiptsForChurch(
   result.donorCount = entries.length;
   result.truncated = sourceTruncated;
 
+  const cursorRef = db.collection('churches').doc(churchId).collection('annualReceiptPreparation').doc(String(year));
+  let startIndex = 0;
+  if (entries.length > SCHEDULED_ANNUAL_DONOR_LIMIT_PER_CHURCH) {
+    const lastDonor = (await cursorRef.get()).get('lastDonorId');
+    entries.sort((left, right) => left.userId < right.userId ? -1 : left.userId > right.userId ? 1 : 0);
+    if (typeof lastDonor === 'string') {
+      startIndex = Math.max(0, entries.findIndex((entry) => entry.userId > lastDonor));
+    }
+  }
+
   let attemptedCount = 0;
-  for (const entry of entries) {
+  let lastAttemptedDonor = '';
+  for (let offset = 0; offset < entries.length; offset += 1) {
+    const entry = entries[(startIndex + offset) % entries.length];
     if (entry.hasMixedCurrency) {
       result.skippedMixedCurrencyCount += 1;
       continue;
@@ -2255,6 +2294,7 @@ async function prepareAnnualTaxReceiptsForChurch(
     }
 
     attemptedCount += 1;
+    lastAttemptedDonor = entry.userId;
     try {
       const receipt = await issueAnnualTaxReceiptForDonor(
         churchId,
@@ -2297,6 +2337,9 @@ async function prepareAnnualTaxReceiptsForChurch(
     }
   }
 
+  if (result.skippedLimitCount > 0) {
+    await cursorRef.set({ lastDonorId: lastAttemptedDonor });
+  }
   return result;
 }
 
@@ -2730,7 +2773,13 @@ export function taxReceiptPdfInputFromReceipt(
         ? optionalTrimmedString(receipt.duplicateClaimWarning, 500) || ANNUAL_TAX_RECEIPT_WARNING
         : undefined,
     correctionLabel: isCorrectedReceipt ? 'Corrected receipt' : undefined,
-    correctionNote: isCorrectedReceipt ? CORRECTED_TAX_RECEIPT_NOTE : undefined,
+    correctionNote: isCorrectedReceipt
+      ? receipt.jurisdiction === 'CA'
+        ? Array.isArray(receipt.replacesReceiptNumbers) && receipt.replacesReceiptNumbers.length > 0
+          ? `This receipt cancels and replaces receipt(s): ${receipt.replacesReceiptNumbers.map((value) => storedOfficialReceiptNumber(value)).filter(Boolean).join(', ')}. Use only this receipt for the eligible amount shown.`
+          : 'This receipt records the net eligible gift after a refund. No prior official receipt was issued.'
+        : CORRECTED_TAX_RECEIPT_NOTE
+      : undefined,
     originalAmount: originalAmountCents > 0 ? formatCurrency(originalAmountCents, currency) : undefined,
     refundedAmount: refundedAmountCents > 0 ? formatCurrency(refundedAmountCents, currency) : undefined,
     pdfTemplateVersion:
@@ -2868,16 +2917,19 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
   if (!pdfAttachment) {
     let renderedAttachment: TaxReceiptPdfAttachment;
     try {
-      renderedAttachment = await renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails);
+      const signer = await loadCanadianReceiptSigner(optionalTrimmedString(receipt.churchId, 128), receipt);
+      renderedAttachment = await renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined);
     } catch (error) {
       console.error('Tax receipt PDF generation failed:', sanitizedErrorContext(error));
+      const errorCode = safeHttpsErrorDetailCode(error) || 'tax_receipt_pdf_failed';
       await recordTaxReceiptEmailFailure(
         receiptRef,
         receiptId,
         receipt,
         actorUid,
-        'tax_receipt_pdf_failed'
+        errorCode
       );
+      if (error instanceof HttpsError && safeHttpsErrorDetailCode(error)) throw error;
       throw new HttpsError(
         'internal',
         'Tax receipt PDF could not be generated.',
@@ -2888,7 +2940,7 @@ export async function sendTaxReceiptEmail(receiptId: string, actorUid = 'system'
     await assertSingleReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
     await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);
     try {
-      await retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt, renderedAttachment);
+      pdfAttachment = (await retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt, renderedAttachment)).attachment;
     } catch (error) {
       console.error('Tax receipt PDF retention failed:', sanitizedErrorContext(error));
       await recordTaxReceiptEmailFailure(
@@ -3109,7 +3161,8 @@ function markTaxReceiptReviewRequiredInTransaction(
   }
 
   const receipt = receiptSnap.data() ?? {};
-  if (optionalTrimmedString(receipt.status, 20) === 'voided') {
+  if (receipt.status === 'voided'
+    || (receipt.status === 'error' && receipt.correctionRequired === true && receipt.correctionReason === reasonCode)) {
     return false;
   }
 
@@ -3248,7 +3301,8 @@ function updateSingleGivingVoidedByReceiptRefundStateInTransaction(
     return;
   }
   const givingDoc = refundDetails.givingDocs.find((doc) => doc.id === givingId);
-  if (!givingDoc?.snap.exists) {
+  if (!givingDoc?.snap.exists || (givingDoc.data.taxReceiptStatus === 'voided'
+    && givingDoc.data.taxReceiptVoidReason === reasonCode && !givingDoc.data.taxReceiptCorrectionRequired)) {
     return;
   }
 
@@ -3277,7 +3331,8 @@ function updateSingleGivingReviewRequiredByReceiptRefundStateInTransaction(
     return;
   }
   const givingDoc = refundDetails.givingDocs.find((doc) => doc.id === givingId);
-  if (!givingDoc?.snap.exists) {
+  if (!givingDoc?.snap.exists || (givingDoc.data.taxReceiptStatus === 'error'
+    && givingDoc.data.taxReceiptCorrectionRequired === true && givingDoc.data.taxReceiptCorrectionReason === reasonCode)) {
     return;
   }
 
@@ -3355,7 +3410,8 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
   receiptSnap: FirebaseFirestore.DocumentSnapshot,
   receipt: Record<string, unknown>,
   refundDetails: ReceiptCoveredGivingRefundDetails,
-  now: FirebaseFirestore.FieldValue
+  now: FirebaseFirestore.FieldValue,
+  actorUid = 'system'
 ): ReceiptCoveredGivingRefundState {
   const summaryPrivacyOverrides = annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(
     receipt,
@@ -3367,7 +3423,7 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
       receiptRef,
       receiptSnap,
       STRIPE_FULL_REFUND_VOID_REASON,
-      'system',
+      actorUid,
       now,
       summaryPrivacyOverrides
     );
@@ -3390,7 +3446,7 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
       receiptRef,
       receiptSnap,
       STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-      'system',
+      actorUid,
       now,
       summaryPrivacyOverrides
     );
@@ -3407,147 +3463,47 @@ function applyReceiptCoveredGivingRefundStateInTransaction(
   return 'none';
 }
 
-export async function markSingleTaxReceiptForGivingReview(
-  givingRef: FirebaseFirestore.DocumentReference,
-  reasonCode: string,
-  actorUid: string
+// A retry can follow a later refund or a manual correction. Read the current
+// giving and receipt together before deciding what is still due.
+export async function reconcileRefundedGivingReceipts(
+  givingRef: FirebaseFirestore.DocumentReference
 ): Promise<void> {
   await db.runTransaction(async (tx) => {
     const givingSnap = await tx.get(givingRef);
-    if (!givingSnap.exists) {
-      return;
-    }
-
-    const giving = givingSnap.data() ?? {};
-    const receiptId =
-      optionalTrimmedString(giving.taxReceiptId, 128)
+    if (!givingSnap.exists) return;
+    const giving = givingSnap.data()!;
+    const receiptId = optionalTrimmedString(giving.taxReceiptId, 128)
       || (TAX_RECEIPT_ID_PATTERN.test(givingRef.id) ? givingRef.id : '');
-    if (!receiptId) {
-      return;
-    }
-
-    const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId);
-    const receiptSnap = await tx.get(receiptRef);
-    if (!markTaxReceiptReviewRequiredInTransaction(
-      tx,
-      receiptRef,
-      receiptSnap,
-      reasonCode,
-      actorUid,
-      FieldValue.serverTimestamp()
-    )) {
-      return;
-    }
-
-    tx.update(givingRef, {
-      taxReceiptStatus: 'error',
-      taxReceiptError: reasonCode,
-      taxReceiptCorrectionRequired: true,
-      taxReceiptCorrectionReason: reasonCode,
-      taxReceiptCorrectionMarkedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  });
-}
-
-export async function voidSingleTaxReceiptForGiving(
-  givingRef: FirebaseFirestore.DocumentReference,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  await db.runTransaction(async (tx) => {
-    const givingSnap = await tx.get(givingRef);
-    if (!givingSnap.exists) {
-      return;
-    }
-
-    const giving = givingSnap.data() ?? {};
-    const receiptId =
-      optionalTrimmedString(giving.taxReceiptId, 128)
-      || (TAX_RECEIPT_ID_PATTERN.test(givingRef.id) ? givingRef.id : '');
+    const receiptRef = receiptId ? db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId) : null;
+    const receiptSnap = receiptRef ? await tx.get(receiptRef) : null;
     const now = FieldValue.serverTimestamp();
-    let receiptExists = false;
-    if (receiptId) {
-      const receiptRef = db.collection(TAX_RECEIPTS_COLLECTION).doc(receiptId);
-      const receiptSnap = await tx.get(receiptRef);
-      receiptExists = receiptSnap.exists;
-      voidTaxReceiptInTransaction(tx, receiptRef, receiptSnap, reasonCode, actorUid, now);
-    }
-
-    const currentReceiptStatus = optionalTrimmedString(giving.taxReceiptStatus, 20);
-    const shouldMarkGivingVoided =
-      receiptExists
-      || Boolean(optionalTrimmedString(giving.taxReceiptId, 128))
-      || ['issued', 'sent', 'error', 'voided'].includes(currentReceiptStatus);
-    if (!shouldMarkGivingVoided) {
-      return;
-    }
-
-    tx.update(givingRef, {
-      taxReceiptStatus: 'voided',
-      taxReceiptVoidReason: reasonCode,
-      taxReceiptVoidedAt: now,
-      taxReceiptCorrectionRequired: FieldValue.delete(),
-      taxReceiptCorrectionReason: FieldValue.delete(),
-      taxReceiptCorrectionMarkedAt: FieldValue.delete(),
-      taxReceiptError: FieldValue.delete(),
-      taxReceiptEmailError: FieldValue.delete(),
-      updatedAt: now,
-    });
-  });
-}
-
-export async function markAnnualTaxReceiptsForGivingReview(
-  givingId: string,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  const annualReceipts = await db
-    .collection(TAX_RECEIPTS_COLLECTION)
-    .where('givingIds', 'array-contains', givingId)
-    .get();
-
-  for (const receiptDoc of annualReceipts.docs) {
-    await db.runTransaction(async (tx) => {
-      const receiptSnap = await tx.get(receiptDoc.ref);
-      const receipt = receiptSnap.data() ?? {};
-      const refundDetails = await receiptCoveredGivingRefundDetails(receipt, tx);
-      markTaxReceiptReviewRequiredInTransaction(
-        tx,
-        receiptDoc.ref,
-        receiptSnap,
-        reasonCode,
-        actorUid,
-        FieldValue.serverTimestamp(),
-        annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(receipt, refundDetails.givingDocs)
+    const refundDetails: ReceiptCoveredGivingRefundDetails = {
+      state: isFullyRefundedGiving(giving) ? 'full'
+        : isPartiallyRefundedGiving(giving) ? 'partial' : 'none',
+      givingDocs: [{ id: givingRef.id, ref: givingRef, snap: givingSnap, data: giving }],
+    };
+    if (receiptRef && receiptSnap?.exists) {
+      applyReceiptCoveredGivingRefundStateInTransaction(
+        tx, receiptRef, receiptSnap, { kind: 'single', givingId: givingRef.id, ...receiptSnap.data() }, refundDetails, now, 'stripe'
       );
-    });
-  }
-}
+    } else if (refundDetails.state === 'full' && (giving.taxReceiptId
+      || ['issued', 'sent', 'error'].includes(giving.taxReceiptStatus))) {
+      updateSingleGivingVoidedByReceiptRefundStateInTransaction(
+        tx, { kind: 'single', givingId: givingRef.id }, refundDetails, STRIPE_FULL_REFUND_VOID_REASON, now
+      );
+    }
+  });
 
-export async function voidAnnualTaxReceiptsForGiving(
-  givingId: string,
-  reasonCode: string,
-  actorUid: string
-): Promise<void> {
-  const annualReceipts = await db
-    .collection(TAX_RECEIPTS_COLLECTION)
-    .where('givingIds', 'array-contains', givingId)
-    .get();
-
+  const annualReceipts = await db.collection(TAX_RECEIPTS_COLLECTION)
+    .where('givingIds', 'array-contains', givingRef.id).get();
   for (const receiptDoc of annualReceipts.docs) {
     await db.runTransaction(async (tx) => {
       const receiptSnap = await tx.get(receiptDoc.ref);
-      const receipt = receiptSnap.data() ?? {};
+      if (!receiptSnap.exists) return;
+      const receipt = receiptSnap.data()!;
       const refundDetails = await receiptCoveredGivingRefundDetails(receipt, tx);
-      voidTaxReceiptInTransaction(
-        tx,
-        receiptDoc.ref,
-        receiptSnap,
-        reasonCode,
-        actorUid,
-        FieldValue.serverTimestamp(),
-        annualReceiptSummaryPrivacyOverridesFromCoveredGivingDocs(receipt, refundDetails.givingDocs)
+      applyReceiptCoveredGivingRefundStateInTransaction(
+        tx, receiptDoc.ref, receiptSnap, receipt, refundDetails, FieldValue.serverTimestamp(), 'stripe'
       );
     });
   }

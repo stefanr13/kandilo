@@ -23,7 +23,8 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getMetadata, ref, uploadString } from 'firebase/storage';
+import { deleteObject, getMetadata, ref, uploadString } from 'firebase/storage';
+import { DEFAULT_EVENT_APPEARANCE } from '../../functions/src/shared/eventAppearance';
 
 const PROJECT_ID = 'kandilo-2f7a9';
 const CHURCH_ID = 'church-1';
@@ -231,6 +232,19 @@ afterAll(async () => {
 });
 
 describe('Firestore rules', () => {
+  it('keeps ticket checkout secrets, inventory, and receipt signing configuration backend-only', async () => {
+    const paths = ['eventTicketPurchases/private-purchase', 'eventTicketInventory/private-tier', `churchReceiptSigningSettings/${CHURCH_ID}`];
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      for (const path of paths) await setDoc(doc(dbFor(context), path), { userId: 'member-1', churchId: CHURCH_ID, secret: 'private' });
+    });
+    for (const context of [verifiedContext('member-1', 'member@example.com'), verifiedContext('priest-1', 'priest@example.com'), verifiedContext('super-1', 'super@example.com', { superAdmin: true }), unauthenticatedContext()]) {
+      for (const path of paths) {
+        await assertFails(getDoc(doc(dbFor(context), path)));
+        await assertFails(setDoc(doc(dbFor(context), path), { secret: 'overwrite' }));
+      }
+    }
+  });
+
   it('protects user profiles behind signed-in non-anonymous ownership', async () => {
     const ownerDb = dbFor(verifiedContext('member-1', 'member@example.com'));
     const unverifiedOwnerDb = dbFor(unverifiedContext('member-1', 'member@example.com'));
@@ -322,23 +336,51 @@ describe('Firestore rules', () => {
     }));
   });
 
-  it('allows public discovery queries for active churches only', async () => {
+  it('exposes only the active parish profile and reserves raw parish reads for super admins', async () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = dbFor(context);
-      await setDoc(doc(db, 'churches/inactive-church'), {
-        ...ACTIVE_CHURCH,
-        name: 'Inactive Parish',
-        isActive: false,
-      });
+      await Promise.all([
+        updateDoc(doc(db, `churches/${CHURCH_ID}`), { taxReceiptSettings: { taxId: 'private-id' } }),
+        setDoc(doc(db, `churches/${CHURCH_ID}/public/profile`), { name: ACTIVE_CHURCH.name }),
+        setDoc(doc(db, 'churches/inactive-church'), { ...ACTIVE_CHURCH, isActive: false }),
+        setDoc(doc(db, 'churches/inactive-church/public/profile'), { name: 'Stale profile' }),
+      ]);
     });
+    for (const context of [unauthenticatedContext(), verifiedContext('member-1', 'member@example.com')]) {
+      const db = dbFor(context);
+      await assertSucceeds(getDoc(doc(db, `churches/${CHURCH_ID}/public/profile`)));
+      await assertFails(getDoc(doc(db, 'churches/inactive-church/public/profile')));
+      await assertFails(getDoc(doc(db, `churches/${CHURCH_ID}`)));
+      await assertFails(getDocs(query(collection(db, 'churches'), where('isActive', '==', true), limit(100))));
+      await assertFails(updateDoc(doc(db, `churches/${CHURCH_ID}/public/profile`), { name: 'Other' }));
+    }
+    const superAdmin = dbFor(verifiedContext('super-1', 'admin@example.com', { superAdmin: true }));
+    await assertSucceeds(getDoc(doc(superAdmin, `churches/${CHURCH_ID}`)));
+    await assertSucceeds(getDoc(doc(superAdmin, 'churches/inactive-church')));
+  });
 
-    const publicDb = dbFor(unauthenticatedContext());
-    await assertSucceeds(getDocs(query(
-      collection(publicDb, 'churches'),
-      where('isActive', '==', true),
-      limit(100)
-    )));
-    await assertFails(getDoc(doc(publicDb, 'churches/inactive-church')));
+  it('limits notification reads to active verified members in the selected roles', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = dbFor(context);
+      await Promise.all([
+        setDoc(doc(db, 'notifications/board'), { churchId: CHURCH_ID, targetRoles: ['admin', 'treasurer'] }),
+        setDoc(doc(db, 'notifications/all'), { churchId: CHURCH_ID, targetRoles: ['admin', 'member', 'priest', 'treasurer'] }),
+        setDoc(doc(db, 'notifications/legacy'), { churchId: CHURCH_ID }),
+      ]);
+    });
+    const member = dbFor(verifiedContext('member-1', 'member@example.com'));
+    const treasurer = dbFor(verifiedContext('treasurer-1', 'treasurer@example.com'));
+    await assertSucceeds(getDoc(doc(treasurer, 'notifications/board')));
+    await assertSucceeds(getDoc(doc(member, 'notifications/all')));
+    await assertFails(getDoc(doc(member, 'notifications/board')));
+    await assertFails(getDoc(doc(member, 'notifications/legacy')));
+    await assertFails(getDocs(query(collection(member, 'notifications'), where('churchId', '==', CHURCH_ID))));
+    for (const context of [
+      unauthenticatedContext(), unverifiedContext('member-1', 'member@example.com'),
+      verifiedContext('suspended-1', 'suspended@example.com'), verifiedContext('other-1', 'other@example.com'),
+    ]) {
+      await assertFails(getDoc(doc(dbFor(context), 'notifications/all')));
+    }
   });
 
   it('keeps membership reads and updates scoped by role', async () => {
@@ -673,6 +715,9 @@ describe('Firestore rules', () => {
     const superAdminDb = dbFor(verifiedContext('super-1', 'super@example.com', { superAdmin: true }));
 
     await assertSucceeds(getDoc(doc(inviteeDb, 'invitations/invite-1')));
+    const unverifiedInviteeDb = dbFor(unverifiedContext('unverified-invitee', 'invitee@example.com'));
+    await assertFails(getDoc(doc(unverifiedInviteeDb, 'invitations/invite-1')));
+    await assertFails(getDocs(query(collection(unverifiedInviteeDb, 'invitations'), where('inviteeEmail', '==', 'invitee@example.com'))));
     await assertSucceeds(getDoc(doc(adminDb, 'invitations/invite-1')));
     await assertFails(getDoc(doc(memberDb, 'invitations/invite-1')));
     await assertFails(setDoc(doc(adminDb, 'invitations/invite-2'), { churchId: CHURCH_ID }));
@@ -1305,6 +1350,10 @@ describe('Firestore rules', () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const adminDb = dbFor(context);
       await setDoc(doc(adminDb, 'eventPortals/serbian-fest'), {
+        appearance: DEFAULT_EVENT_APPEARANCE,
+        appearanceRevision: 1,
+        programUpdatedAt: Timestamp.now(),
+        commerceUpdatedAt: Timestamp.now(),
         churchId: CHURCH_ID,
         organizationId: CHURCH_ID,
         organizationType: 'church',
@@ -1403,6 +1452,13 @@ describe('Firestore rules', () => {
         sentAt: Timestamp.fromDate(new Date('2026-06-01T14:00:00Z')),
         sentByName: 'Event Admin',
       });
+      for (const channel of ['email', 'push']) {
+        await setDoc(doc(adminDb, `eventAnnouncements/${channel}-only`), {
+          eventId: 'serbian-fest', churchId: CHURCH_ID, title: 'Delivery update',
+          body: 'For recipients only.', priority: 'info', channels: [channel], status: 'sent',
+          sentAt: Timestamp.fromDate(new Date('2026-06-01T14:00:00Z')),
+        });
+      }
       await setDoc(doc(adminDb, 'eventAnnouncements/announcement-private-delivery'), {
         eventId: 'serbian-fest',
         churchId: CHURCH_ID,
@@ -1421,6 +1477,10 @@ describe('Firestore rules', () => {
         churchId: CHURCH_ID,
         sentBy: 'admin-1',
         deliveryStats: { emailRecipientCount: 10 },
+      });
+      await setDoc(doc(adminDb, 'eventCampaigns/campaign-public'), {
+        eventId: 'serbian-fest', title: 'Parish roof', description: 'a'.repeat(3000),
+        suggestedAmountCents: 5000, currency: 'CAD', active: true,
       });
       await setDoc(doc(adminDb, 'eventTicketTiers/tier-active'), {
         eventId: 'serbian-fest',
@@ -1517,8 +1577,25 @@ describe('Firestore rules', () => {
     const adminDb = dbFor(verifiedContext('admin-1', 'admin@example.com'));
 
     await assertSucceeds(getDoc(doc(publicDb, 'eventPortals/serbian-fest')));
+    await assertSucceeds(getDoc(doc(publicDb, 'eventCampaigns/campaign-public')));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), { 'appearance.internalNotes': 'private' });
+    });
+    await assertFails(getDoc(doc(publicDb, 'eventPortals/serbian-fest')));
+    // Public child documents expose only their own validated fields.
+    await assertSucceeds(getDoc(doc(publicDb, 'eventMenuItems/menu-public')));
+    await assertFails(getDoc(doc(publicDb, 'eventMenuItems/menu-private-notes')));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), 'eventPortals/serbian-fest'), { appearance: DEFAULT_EVENT_APPEARANCE });
+    });
+
     await assertFails(getDoc(doc(publicDb, 'eventPortals/public-uid-leak')));
     await assertSucceeds(getDoc(doc(publicDb, 'eventAnnouncements/announcement-1')));
+    for (const channel of ['email', 'push']) {
+      await assertFails(getDoc(doc(publicDb, `eventAnnouncements/${channel}-only`)));
+      await assertFails(getDoc(doc(memberDb, `eventAnnouncements/${channel}-only`)));
+      await assertSucceeds(getDoc(doc(adminDb, `eventAnnouncements/${channel}-only`)));
+    }
     await assertFails(getDoc(doc(publicDb, 'eventAnnouncements/announcement-private-delivery')));
     await assertFails(getDoc(doc(publicDb, 'eventAnnouncementDelivery/announcement-1')));
     await assertFails(getDoc(doc(adminDb, 'eventAnnouncementDelivery/announcement-1')));
@@ -1574,6 +1651,51 @@ describe('Firestore rules', () => {
 });
 
 describe('Storage rules', () => {
+  it('serves published festival artwork and reserves uploads for the authorized callable', async () => {
+    const eventId = 'appearance-festival';
+    const eventRef = `eventPortals/${eventId}`;
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(dbFor(context), eventRef), { churchId: CHURCH_ID, status: 'draft' });
+    });
+    const admin = storageFor(verifiedContext('admin-1', 'admin@example.com'));
+    const publicStorage = storageFor(unauthenticatedContext());
+    const path = `churches/${CHURCH_ID}/event-graphics/${eventId}/12345678-1234-1234-1234-123456789012.webp`;
+    const nextPath = path.replace('789012', '789013');
+    const metadata = { contentType: 'image/webp', customMetadata: { churchId: CHURCH_ID, eventId } };
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await uploadString(ref(storageFor(context), path), 'image-data', 'raw', metadata);
+    });
+    await assertFails(getMetadata(ref(admin, path)));
+    await assertFails(getMetadata(ref(publicStorage, path)));
+    await assertFails(uploadString(ref(admin, path), 'replacement', 'raw', metadata));
+    await assertFails(deleteObject(ref(admin, path)));
+    for (const context of [verifiedContext('member-1', 'member@example.com'), verifiedContext('treasurer-1', 'treasurer@example.com'), unverifiedContext('admin-1', 'admin@example.com'), verifiedContext('outsider', 'other@example.com')]) {
+      await assertFails(uploadString(ref(storageFor(context), nextPath), 'image-data', 'raw', metadata));
+    }
+    await assertFails(uploadString(ref(admin, nextPath), '<svg/>', 'raw', { ...metadata, contentType: 'image/svg+xml' }));
+    await assertFails(uploadString(ref(admin, nextPath), 'image-data', 'raw', { ...metadata, customMetadata: { churchId: 'other', eventId } }));
+    await assertFails(uploadString(ref(admin, nextPath.replace(eventId, 'other-festival')), 'image-data', 'raw', metadata));
+    await assertFails(uploadString(ref(admin, nextPath), 'x'.repeat(5 * 1024 * 1024), 'raw', metadata));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), eventRef), { status: 'published' });
+    });
+    await assertSucceeds(getMetadata(ref(publicStorage, path)));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), `churches/${CHURCH_ID}/members/admin-1`), { status: 'suspended' });
+    });
+    await assertFails(uploadString(ref(admin, nextPath), 'image-data', 'raw', metadata));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), `churches/${CHURCH_ID}/members/admin-1`), { status: 'active' });
+      await updateDoc(doc(dbFor(context), eventRef), { status: 'archived' });
+    });
+    await assertFails(uploadString(ref(admin, nextPath), 'image-data', 'raw', metadata));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), `churches/${CHURCH_ID}`), { isActive: false });
+    });
+    await assertFails(getMetadata(ref(publicStorage, path)));
+    await assertFails(uploadString(ref(admin, nextPath), 'image-data', 'raw', metadata));
+  });
+
   it('allows constrained owner avatar uploads only', async () => {
     const ownerStorage = storageFor(verifiedContext('member-1', 'member@example.com'));
     const otherStorage = storageFor(verifiedContext('member-2', 'member2@example.com'));
@@ -1605,7 +1727,7 @@ describe('Storage rules', () => {
     );
   });
 
-  it('enforces post attachment roles and member reads', async () => {
+  it('reserves post attachments for the authorized callables', async () => {
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = dbFor(context);
       await setDoc(doc(db, `churches/${CHURCH_ID}/posts/post-1`), {
@@ -1624,15 +1746,20 @@ describe('Storage rules', () => {
 
     const adminStorage = storageFor(verifiedContext('admin-1', 'admin@example.com'));
     const memberStorage = storageFor(verifiedContext('member-1', 'member@example.com'));
+    const unverifiedMemberStorage = storageFor(unverifiedContext('member-1', 'member@example.com'));
+    const unverifiedAdminStorage = storageFor(unverifiedContext('admin-1', 'admin@example.com'));
     const guestStorage = storageFor(anonymousContext());
     const attachmentPath = `churches/${CHURCH_ID}/posts/post-1/bulletin.pdf`;
 
-    await assertSucceeds(
-      uploadString(ref(adminStorage, attachmentPath), 'pdf-data', 'raw', {
-        contentType: 'application/pdf',
-      })
-    );
-    await assertSucceeds(getMetadata(ref(memberStorage, attachmentPath)));
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await uploadString(ref(storageFor(context), attachmentPath), 'pdf-data', 'raw', { contentType: 'application/pdf' });
+    });
+    await assertFails(uploadString(ref(adminStorage, attachmentPath), 'pdf-data', 'raw', { contentType: 'application/pdf' }));
+    await assertFails(getMetadata(ref(memberStorage, attachmentPath)));
+    await assertFails(getMetadata(ref(unverifiedMemberStorage, attachmentPath)));
+    await assertFails(uploadString(ref(unverifiedAdminStorage, attachmentPath), 'replacement-data', 'raw', {
+      contentType: 'application/pdf',
+    }));
     await assertFails(getMetadata(ref(guestStorage, attachmentPath)));
     await assertFails(
       uploadString(ref(memberStorage, `churches/${CHURCH_ID}/posts/post-1/member.pdf`), 'pdf-data', 'raw', {
@@ -1644,6 +1771,12 @@ describe('Storage rules', () => {
         contentType: 'application/pdf',
       })
     );
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await updateDoc(doc(dbFor(context), `churches/${CHURCH_ID}/posts/post-1`), { status: 'draft' });
+    });
+    await assertFails(getMetadata(ref(adminStorage, attachmentPath)));
+    await assertFails(getMetadata(ref(memberStorage, attachmentPath)));
 
     await testEnv.withSecurityRulesDisabled(async (context) => {
       await updateDoc(doc(dbFor(context), `churches/${CHURCH_ID}`), { isActive: false });

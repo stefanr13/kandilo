@@ -189,6 +189,25 @@ describe('live donation smoke checker', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('accepts settled delayed payments and excludes unpaid Checkout completion from smoke evidence', () => {
+    const paid = webhookEvent({ type: 'checkout.session.async_payment_succeeded' });
+    expect(evaluateLiveDonationSmoke({
+      webhookEvents: [paid],
+      liveCheckoutEvents: [paid],
+      giving: giving(),
+      taxReceipt: receipt(),
+    }).ok).toBe(true);
+
+    const pending = webhookEvent({ status: 'awaiting_payment' });
+    expect(evaluateLiveDonationSmoke({
+      webhookEvents: [pending],
+      liveCheckoutEvents: [pending],
+      giving: giving({ status: 'pending' }),
+    }).checks.filter((check) => !check.ok).map((check) => check.label)).toContain(
+      'Recent live paid Checkout webhook was processed'
+    );
+  });
+
   it('keeps the live Checkout smoke visible when newer non-Checkout webhooks fill the recent activity window', () => {
     const newerNonCheckoutEvents = Array.from({ length: 100 }, (_, index) => webhookEvent({
       id: `evt_newer_non_checkout_${index}`,
@@ -704,7 +723,7 @@ describe('live donation smoke checker', () => {
       giving: giving(),
       taxReceipt: receipt(),
     }).checks.filter((check) => !check.ok).map((check) => check.label)).toContain(
-      'Recent live checkout.session.completed webhook was processed'
+      'Recent live paid Checkout webhook was processed'
     );
 
     expect(evaluateLiveDonationSmoke({
@@ -977,7 +996,15 @@ describe('live donation smoke checker', () => {
       expect.objectContaining({
         fieldFilter: expect.objectContaining({
           field: { fieldPath: 'type' },
-          value: { stringValue: 'checkout.session.completed' },
+          op: 'IN',
+          value: {
+            arrayValue: {
+              values: [
+                { stringValue: 'checkout.session.completed' },
+                { stringValue: 'checkout.session.async_payment_succeeded' },
+              ],
+            },
+          },
         }),
       }),
       expect.objectContaining({

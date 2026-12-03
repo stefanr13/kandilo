@@ -601,7 +601,7 @@ describe('ManagementReceiptsTab', () => {
       annualSummaries: [],
     });
 
-    expect(html).toContain('Canadian/CRA official receipts are not available yet');
+    expect(html).toContain('Legacy staging receipts remain unavailable');
     expect(html).toContain('Canadian receipts unavailable');
     expect(html).not.toContain('Tax receipt settings need to be enabled');
   });

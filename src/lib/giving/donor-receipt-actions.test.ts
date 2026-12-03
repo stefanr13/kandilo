@@ -726,6 +726,7 @@ describe('donor receipt action availability', () => {
         annualSummary({
           status: 'sent',
           jurisdiction: 'CA',
+          emailError: 'tax_receipt_unsupported_jurisdiction',
         }),
         false,
         false,

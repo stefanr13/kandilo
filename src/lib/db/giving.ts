@@ -82,6 +82,7 @@ export interface FirestoreTaxReceiptRecord {
   issuedDateLabel: string;
   goodsServicesStatement: string;
   pdfStoragePath: string;
+  pdfTemplateVersion?: string;
   pdfSha256: string;
   pdfByteLength: number | null;
   pdfRetainedAt: Date | null;
@@ -339,6 +340,7 @@ export function mapTaxReceiptRecord(d: { id: string; data: () => Record<string, 
     goodsServicesStatement:
       typeof data.goodsServicesStatement === 'string' ? data.goodsServicesStatement : '',
     pdfStoragePath: typeof data.pdfStoragePath === 'string' ? data.pdfStoragePath : '',
+    pdfTemplateVersion: typeof data.pdfTemplateVersion === 'string' ? data.pdfTemplateVersion : '',
     pdfSha256: typeof data.pdfSha256 === 'string' ? data.pdfSha256 : '',
     pdfByteLength: typeof data.pdfByteLength === 'number' ? data.pdfByteLength : null,
     pdfRetainedAt: toDate(data.pdfRetainedAt),

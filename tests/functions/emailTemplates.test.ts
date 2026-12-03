@@ -90,7 +90,7 @@ describe('email templates', () => {
     expect(email.text).toContain('No goods or services were provided');
   });
 
-  it('renders staged Canada CRA receipt fields separately from U.S. acknowledgments', () => {
+  it('identifies the signed PDF attachment as the Canadian official receipt', () => {
     const email = renderTaxReceiptEmail({
       jurisdiction: 'CA',
       donorName: 'Mira Petrovic',
@@ -111,9 +111,9 @@ describe('email templates', () => {
       authorizedSignerTitle: 'Parish Priest',
     });
 
-    expect(email.subject).toBe('Canadian receipt staging draft from St. Sava');
-    expect(email.html).toContain('CRA receipt staging draft');
-    expect(email.html).toContain('not valid for income tax purposes');
+    expect(email.subject).toBe('Canadian donation receipt from St. Sava');
+    expect(email.html).toContain('encrypted, digitally signed PDF');
+    expect(email.html).toContain('This email is a summary');
     expect(email.html).not.toContain('issued an official receipt for income tax purposes');
     expect(email.html).toContain('Charity Registration No.');
     expect(email.text).toContain('Charity registration number: 12345 6789 RR0001');

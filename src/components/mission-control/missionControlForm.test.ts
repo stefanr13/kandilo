@@ -236,7 +236,7 @@ describe('mission control church form mapping', () => {
     expect(hasRequiredTaxReceiptDetails({ ...base, taxReceiptTaxId: '   ' })).toBe(false);
     expect(hasRequiredTaxReceiptDetails({ ...base, taxReceiptJurisdiction: 'CA' })).toBe(false);
     expect(taxReceiptDetailsBlocker({ ...base, taxReceiptJurisdiction: 'CA' }))
-      .toContain('staged only while receipt issuing is disabled');
+      .toContain('authorized signing certificate');
     expect(hasRequiredTaxReceiptDetails({
       ...base,
       taxReceiptsEnabled: 'false',
@@ -266,7 +266,7 @@ describe('mission control church form mapping', () => {
     })).toBe('');
   });
 
-  it('maps Canada CRA staging fields while keeping enabled Canada issuance blocked', () => {
+  it('maps Canada CRA fields and requires complete legal and signing setup before enablement', () => {
     const form = {
       name: 'St. George',
       denomination: 'Eastern Orthodox',
@@ -320,6 +320,9 @@ describe('mission control church form mapping', () => {
       receiptCopiesRetentionConfirmed: true,
     });
     expect(hasRequiredTaxReceiptDetails({ ...form, taxReceiptsEnabled: 'true' })).toBe(false);
+    expect(hasRequiredTaxReceiptDetails({ ...form, taxReceiptsEnabled: 'true', taxReceiptEligibilityConfirmed: 'true',
+      taxReceiptTaxId: '123456789RR0001',
+    })).toBe(true);
   });
 
   it('keeps Stripe Connect settings out of public church input and maps them separately', () => {

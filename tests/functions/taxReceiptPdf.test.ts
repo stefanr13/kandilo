@@ -194,8 +194,8 @@ describe('tax receipt PDF rendering', () => {
     expect(pdfText).not.toContain('giving-tax-long-1');
   });
 
-  it('renders staged Canada CRA receipt fields when a signed delivery flow is added later', async () => {
-    const attachment = await renderTaxReceiptPdfAttachment({
+  it('rejects Canadian receipt rendering without a verified authorized signer', async () => {
+    await expect(renderTaxReceiptPdfAttachment({
       receiptId: 'cra-staged-1',
       jurisdiction: 'CA',
       donorName: 'Mira Petrovic',
@@ -214,19 +214,6 @@ describe('tax receipt PDF rendering', () => {
       receiptIssueLocation: 'Edmonton, Alberta',
       authorizedSignerName: 'Fr. Sava',
       authorizedSignerTitle: 'Parish Priest',
-    });
-
-    const pdfText = inflatedPdfText(Buffer.from(attachment.content, 'base64'));
-
-    expect(pdfText).toContain('CRA RECEIPT STAGING DRAFT');
-    expect(pdfText).toContain('NOT VALID FOR INCOME TAX PURPOSES');
-    expect(pdfText).toContain('Charity registration number: 12345 6789 RR0001');
-    expect(pdfText).toContain('Canada Revenue Agency: canada.ca/charities-giving');
-    expect(pdfText).toContain('Issued Location');
-    expect(pdfText).toContain('Edmonton, Alberta');
-    expect(pdfText).toContain('Authorized Signer');
-    expect(pdfText).toContain('Fr. Sava, Parish Priest');
-    expect(pdfText).toContain('Advantage');
-    expect(pdfText).toContain('No advantage was provided.');
+    })).rejects.toThrow('authorized signing certificate');
   });
 });

@@ -1,5 +1,7 @@
 # Production stabilization — 2026-09-27
 
+Historical report: the deferred features below were subsequently implemented in the [2026-10-02 completion pass](FEATURE_COMPLETION.md). Keep this report as evidence of the earlier release scope.
+
 This pass implements the agreed launch scope: users with verified email may join up to three parishes themselves; existing parish features and event food orders use payment at pickup. Paid ticket checkout, ticket issuance, campaign checkout, camera scanning, and native Google sign-in remain unavailable. Nothing in this pass deploys to production or changes production records.
 
 ## Changes

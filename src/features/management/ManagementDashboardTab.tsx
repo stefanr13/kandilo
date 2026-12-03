@@ -1,4 +1,3 @@
-import { motion } from 'motion/react';
 import { BookOpen, Calendar, Users, Cross } from 'lucide-react';
 import type { Language } from '../../types';
 import { getExtraCopy } from '../../localization/extra';
@@ -134,37 +133,7 @@ export default function ManagementDashboardTab({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 2xl:grid-cols-3 gap-4 xl:gap-6">
-            <div className="2xl:col-span-2 bg-white p-6 xl:p-8 rounded-[32px] xl:rounded-[40px] border border-gray-100 shadow-sm">
-              <div className="flex justify-between items-center mb-8">
-                <h3 className="text-xl font-black text-gray-900 tracking-tight">{t.stewardshipProgress}</h3>
-              </div>
-              <div className="space-y-6">
-                {[
-                  { category: t.funds.general, current: 45000, goal: 60000, percentage: 75 },
-                  { category: t.funds.building, current: 12000, goal: 50000, percentage: 24 },
-                  { category: t.funds.charity, current: 8000, goal: 10000, percentage: 80 },
-                ].map((fund, index) => (
-                  <div key={fund.category} className="space-y-2">
-                    <div className="flex justify-between items-end">
-                      <span className="text-sm font-black text-gray-900">{fund.category}</span>
-                      <span className="text-xs font-bold text-gray-400">
-                        ${fund.current.toLocaleString()} / ${fund.goal.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="w-full h-3 bg-gray-50 rounded-full overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${fund.percentage}%` }}
-                        transition={{ duration: 1, delay: index * 0.1 }}
-                        className="h-full bg-[#800000] rounded-full"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
+          <div className="grid grid-cols-1 gap-4 xl:gap-6">
             <div className="bg-gray-900 p-6 xl:p-8 rounded-[32px] xl:rounded-[40px] text-white relative overflow-hidden">
               <div className="absolute top-0 right-0 w-32 h-32 bg-[#800000] blur-[80px] opacity-20" />
               <h3 className="text-xl font-black mb-6 relative z-10">{t.quickActions}</h3>

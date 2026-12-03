@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getTaxReceiptIssuanceState } from '../../domain/church';
 import type { Role, TaxReceiptIssuanceState } from '../../domain/church';
 import type { StripeConnectReturnStatus } from '../../app/navigation';
 import {
@@ -322,7 +321,7 @@ export function useManagementView({
 
     const unsubscribe = subscribeToChurch(churchId, (church) => {
       if (church) {
-        const receiptState = getTaxReceiptIssuanceState(church.taxReceiptSettings);
+        const receiptState = church.receiptIssuanceState ?? 'disabled';
         setShowSaintDays(church.showSaintDays);
         setChurchTimezone(church.timezone || 'UTC');
         setTaxReceiptIssuanceState(church.isActive === true ? receiptState : 'disabled');

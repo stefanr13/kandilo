@@ -1,4 +1,6 @@
 export { registerPushToken, unregisterPushToken } from './modules/pushTokens';
+export { upsertEventTicketTier, createEventTicketCheckout, getEventTicketPurchase, cancelEventTicketCheckout, cleanupExpiredEventTicketCheckouts } from './modules/eventTickets';
+export { upsertEventPerformer, deleteEventPerformer, upsertEventScheduleItem, deleteEventScheduleItem } from './modules/eventProgram';
 export { getPublicEventContent, getFeaturedEventPortals } from './modules/eventPublic';
 export {
   onEventCreated,
@@ -21,7 +23,7 @@ export {
   sendInvitation,
   cleanupExpiredInvitations,
 } from './modules/invitations';
-export { listActiveChurches } from './modules/churches';
+export { listActiveChurches, initializePublicChurchProfile, onChurchProfileChanged } from './modules/churches';
 export {
   createStripeCheckoutSession,
   createStripePaymentIntent,
@@ -63,3 +65,7 @@ export {
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
 } from './modules/authEmails';
+
+export { upsertEventCampaign } from './modules/eventCampaigns';
+export { saveEventAppearance } from './modules/eventAppearance';
+export { uploadParishAsset, readParishAsset } from './modules/parishAssets';

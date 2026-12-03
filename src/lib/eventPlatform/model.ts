@@ -1,5 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 import type { ChurchMembership } from '../../types';
+import type { EventAppearance } from './appearance';
 
 export type EventPortalStatus = 'draft' | 'published' | 'archived';
 export type EventModule = 'tickets' | 'schedule' | 'foodDrink' | 'campaigns' | 'info';
@@ -39,6 +40,8 @@ export interface EventPortal {
   venueName: string;
   venueAddress: string;
   heroImageURL: string;
+  appearance?: EventAppearance;
+  appearanceRevision?: number;
   description: string;
   modules: EventModule[];
   focusEnabled: boolean;
@@ -163,6 +166,7 @@ export interface EventCampaign {
   title: string;
   description: string;
   suggestedAmountCents: number;
+  currency?: string;
   active: boolean;
 }
 
@@ -336,8 +340,8 @@ export function validateEventTicketScan(
   if (ticket.scanCount > 0 && !ticket.reEntryEnabled) {
     return {
       result: 'requires_reentry_confirmation',
-      requiresStaffConfirmation: true,
-      reason: 'Ticket has already been scanned.',
+      requiresStaffConfirmation: false,
+      reason: 'Ticket has already been scanned and re-entry is disabled.',
     };
   }
   if (ticket.scanCount > 0) {

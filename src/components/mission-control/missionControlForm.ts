@@ -91,14 +91,13 @@ export const EMPTY_CHURCH_FORM: ChurchFormData = {
 };
 
 export const CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER =
-  'Canada/CRA receipts can be staged only while receipt issuing is disabled until Kandilo supports read-only/non-editable PDF receipts that are protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request.';
+  'Canadian cash receipts require an authorized parish signing certificate configured in Secret Manager. Save the parish with receipts disabled, configure its signing certificate, then enable receipts. The server verifies the certificate and legal details before enabling issuance.';
 
 export function buildChurchInput(form: ChurchFormData): SuperAdminChurchInput {
   const taxReceiptsEnabled = form.taxReceiptsEnabled === 'true';
   const taxReceiptJurisdiction = form.taxReceiptJurisdiction === 'CA' ? 'CA' : 'US';
   const annualPreparationEnabled =
     taxReceiptsEnabled
-    && taxReceiptJurisdiction === 'US'
     && form.taxReceiptAnnualPreparationEnabled === 'true';
   const annualAutoEmailEnabled =
     annualPreparationEnabled && form.taxReceiptAnnualAutoEmailEnabled === 'true';
@@ -220,9 +219,6 @@ export function taxReceiptDetailsBlocker(form: ChurchFormData): string {
   if (form.taxReceiptsEnabled !== 'true') {
     return '';
   }
-  if (form.taxReceiptJurisdiction === 'CA') {
-    return CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER;
-  }
 
   const missing: string[] = [];
   if (form.taxReceiptEligibilityConfirmed !== 'true') {
@@ -238,8 +234,15 @@ export function taxReceiptDetailsBlocker(form: ChurchFormData): string {
     missing.push('tax ID');
   }
 
+  if (form.taxReceiptJurisdiction === 'CA') {
+    if (!/^[0-9]{9}RR[0-9]{4}$/.test(form.taxReceiptTaxId)) missing.push('CRA registration number (123456789RR0001)');
+    if (!form.taxReceiptIssueLocation.trim()) missing.push('receipt issue location');
+    if (!form.taxReceiptAuthorizedSignerName.trim()) missing.push('authorized signer');
+    if (form.taxReceiptSecureElectronicSignatureConfigured !== 'true') missing.push('authorized signing certificate');
+    if (form.taxReceiptCopiesRetentionConfirmed !== 'true') missing.push('receipt retention confirmation');
+  }
   return missing.length > 0
-    ? `Enabled U.S. tax receipts require ${missing.join(', ')}.`
+    ? `Enabled ${form.taxReceiptJurisdiction === 'CA' ? 'Canadian' : 'U.S.'} tax receipts require ${missing.join(', ')}.`
     : '';
 }
 

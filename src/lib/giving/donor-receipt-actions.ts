@@ -16,6 +16,7 @@ const FULL_REFUND_VOID_REASON = 'stripe_full_refund';
 const DONOR_PROFILE_INCOMPLETE_ERROR = 'tax_receipt_donor_profile_incomplete';
 const MISSING_EMAIL_OR_AMOUNT_ERROR = 'tax_receipt_missing_email_or_amount';
 const UNSUPPORTED_JURISDICTION_ERROR = 'tax_receipt_unsupported_jurisdiction';
+const CANADIAN_SIGNED_RECEIPT_TEMPLATE = 'tax-receipt-us-ca-signed-2026-10-v3';
 const RETRYABLE_ANNUAL_ISSUANCE_GAP_ERRORS = new Set([
   DONOR_PROFILE_INCOMPLETE_ERROR,
   MISSING_EMAIL_OR_AMOUNT_ERROR,
@@ -25,6 +26,7 @@ const RETRYABLE_ANNUAL_DELIVERY_ERRORS = new Set([
   'resend_api_key_invalid_format',
   'tax_receipt_pdf_failed',
   'tax_receipt_pdf_retention_failed',
+  'tax_receipt_signing_setup_required',
   'tax_receipt_provider_rejected',
   'tax_receipt_preparation_failed',
   'tax_receipt_send_failed',
@@ -143,14 +145,17 @@ export function donorTaxReceiptNeedsReview(
 }
 
 function receiptUnsupportedJurisdiction(
-  receipt: Pick<FirestoreTaxReceiptRecord, 'jurisdiction' | 'emailError'> | AnnualReceiptRecord | undefined
+  receipt: (Pick<FirestoreTaxReceiptRecord, 'jurisdiction' | 'emailError'> & { pdfTemplateVersion?: string; givingIds?: string[] }) | AnnualReceiptRecord | undefined
 ): boolean {
   if (!receipt) {
     return false;
   }
   const jurisdiction = typeof receipt.jurisdiction === 'string' ? receipt.jurisdiction.trim().toUpperCase() : '';
   return Boolean(
-    (jurisdiction && jurisdiction !== 'US')
+    (jurisdiction && jurisdiction !== 'US' && jurisdiction !== 'CA')
+    || (jurisdiction === 'CA' && 'includesPreviouslyReceipted' in receipt && receipt.includesPreviouslyReceipted === true)
+    || (jurisdiction === 'CA' && Array.isArray(receipt.givingIds)
+      && (!('pdfTemplateVersion' in receipt) || receipt.pdfTemplateVersion !== CANADIAN_SIGNED_RECEIPT_TEMPLATE))
     || receipt.emailError === UNSUPPORTED_JURISDICTION_ERROR
   );
 }

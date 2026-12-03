@@ -18,7 +18,7 @@ interface MissionControlOverviewTabProps {
   statsLoading: boolean;
   activeChurchCount: number;
   totalMembers: number;
-  totalDonations: number;
+  totalDonations: string;
   totalEvents: number;
   promoteUid: string;
   promoteLoading: boolean;
@@ -69,14 +69,11 @@ export default function MissionControlOverviewTab({
             icon={Users}
           />
           <StatCard
-            label="Total Donations"
+            label="Net Donations"
             value={
               statsLoading
                 ? '—'
-                : `$${totalDonations.toLocaleString('en-US', {
-                    minimumFractionDigits: 0,
-                    maximumFractionDigits: 0,
-                  })}`
+                : totalDonations
             }
             icon={DollarSign}
           />

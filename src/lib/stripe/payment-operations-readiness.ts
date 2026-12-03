@@ -111,7 +111,7 @@ function liveCheckoutSmokeReady(readiness: SuperAdminPaymentOperationsReadiness)
     readiness.stripeSecretKey.mode === 'live'
     && readiness.webhookActivity.liveProcessedCheckoutCompletedCount > 0
     && readiness.webhookActivity.liveCheckoutSmokeFresh === true
-    && readiness.webhookActivity.latestLiveStatus === 'processed'
+    && ['processed', 'awaiting_payment'].includes(readiness.webhookActivity.latestLiveStatus)
     && paymentOperationsWebhookIssueCount(readiness) === 0
   );
 }

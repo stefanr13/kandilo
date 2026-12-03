@@ -25,7 +25,8 @@ export function checkoutUrlIsSafe(url: string | null): url is string {
 
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' && parsed.hostname === 'checkout.stripe.com';
+    return parsed.protocol === 'https:' && parsed.hostname === 'checkout.stripe.com'
+      && !parsed.username && !parsed.password && !parsed.port;
   } catch {
     return false;
   }

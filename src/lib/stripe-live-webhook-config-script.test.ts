@@ -52,6 +52,7 @@ function validEndpoint(overrides: Record<string, unknown> = {}) {
     api_version: '2026-04-22.dahlia',
     enabled_events: [
       'checkout.session.completed',
+      'checkout.session.async_payment_succeeded',
       'checkout.session.expired',
       'checkout.session.async_payment_failed',
       'charge.refunded',
@@ -74,6 +75,7 @@ describe('live Stripe webhook setup helper', () => {
     expect(params.get('metadata[kandilo_project]')).toBe('kandilo-2f7a9');
     expect(events).toEqual([
       'checkout.session.completed',
+      'checkout.session.async_payment_succeeded',
       'checkout.session.expired',
       'checkout.session.async_payment_failed',
       'charge.refunded',

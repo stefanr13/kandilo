@@ -30,6 +30,8 @@ const PUBLIC_TAX_RECEIPT_AUDIT_CODES = new Set([
   'tax_receipt_provider_rejected',
   'tax_receipt_send_failed',
   'tax_receipt_setup_required',
+  'tax_receipt_signing_setup_required',
+  'tax_receipt_canada_duplicate_receipts',
   'tax_receipt_single_giving_changed_review_required',
   'tax_receipt_single_included_in_annual',
   'tax_receipt_unsupported_jurisdiction',

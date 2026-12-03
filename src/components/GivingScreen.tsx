@@ -42,6 +42,7 @@ import {
 import {
   assertStripeCheckoutUrl,
   checkoutReturnMatchesPendingGiving,
+  checkoutRequestMatches,
   GIVING_CONFIRMATION_ATTEMPTS,
   GIVING_CONFIRMATION_DELAY_MS,
   parsePendingGivingCheckoutState,
@@ -74,7 +75,6 @@ import {
 } from '../lib/db/profile';
 import {
   donationCurrencyForChurchCountry,
-  getTaxReceiptIssuanceState,
   type DonationCurrency,
   type TaxReceiptIssuanceState,
 } from '../domain/church';
@@ -88,6 +88,7 @@ interface GivingScreenProps {
   activeChurch: Church | null;
   activeChurchId: string | null;
   currentUser?: FirebaseUser | null;
+  campaign?: { eventId: string; id: string; title: string; suggestedAmountCents: number };
 }
 
 type GivingPhase = 'none' | 'details' | 'payment' | 'success';
@@ -119,11 +120,20 @@ export default function GivingScreen({
   activeChurch,
   activeChurchId,
   currentUser,
+  campaign,
 }: GivingScreenProps) {
-  const [givingPhase, setGivingPhase] = useState<GivingPhase>('none');
-  const [amount, setAmount] = useState<string>('50');
+  const [givingPhase, setGivingPhase] = useState<GivingPhase>(campaign ? 'details' : 'none');
+  const [campaignTarget, setCampaignTarget] = useState(campaign);
+  const [amount, setAmount] = useState<string>(campaign ? String(campaign.suggestedAmountCents / 100) : '50');
   const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const checkoutInFlight = useRef(false);
+  const pendingCheckoutRef = useRef<PendingGivingCheckoutState | null>(null);
+  const checkoutScope = `${currentUser?.uid ?? ''}:${activeChurchId ?? ''}`;
+  const checkoutScopeRef = useRef(checkoutScope);
+  checkoutScopeRef.current = checkoutScope;
+  useEffect(() => () => { checkoutScopeRef.current = ''; }, []);
   const [checkoutMessage, setCheckoutMessage] = useState('');
+  const [amountError, setAmountError] = useState('');
   const [emailVerificationSending, setEmailVerificationSending] = useState(false);
   const [emailVerificationChecking, setEmailVerificationChecking] = useState(false);
   const [emailVerificationMessage, setEmailVerificationMessage] = useState('');
@@ -207,7 +217,7 @@ export default function GivingScreen({
   const [givingData, setGivingData] = useState({
     fullName: currentUser?.displayName ?? '',
     email: currentUser?.email ?? '',
-    purpose: t.generalFund,
+    purpose: campaign?.title ?? t.generalFund,
     anonymous: false
   });
 
@@ -358,7 +368,7 @@ export default function GivingScreen({
     }
 
     return subscribeToChurch(activeChurchId, (church) => {
-      const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);
+      const receiptState = church?.receiptIssuanceState ?? 'disabled';
       setActiveChurchTimezone(church?.timezone || 'UTC');
       setActiveChurchDonationCurrency(donationCurrencyForChurchCountry(church?.country));
       setActiveChurchTaxReceiptState(church?.isActive === true ? receiptState : 'disabled');
@@ -390,7 +400,7 @@ export default function GivingScreen({
       if (canceled) {
         return;
       }
-      const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);
+      const receiptState = church?.receiptIssuanceState ?? 'disabled';
       setReceiptChurchStates((current) => ({
         ...current,
         [churchId]: {
@@ -415,9 +425,12 @@ export default function GivingScreen({
       }
 
       const saved = parsePendingGivingCheckoutState(raw);
-      if (!saved) {
+      if (!saved || saved.userId !== currentUser?.uid || saved.churchId !== activeChurchId) {
         return;
       }
+      if (campaign && (saved.eventCampaignId !== campaign.id || saved.eventPortalId !== campaign.eventId)) return;
+      pendingCheckoutRef.current = saved;
+      if (saved.eventCampaignId && saved.eventPortalId) setCampaignTarget({ id: saved.eventCampaignId, eventId: saved.eventPortalId, title: saved.purpose ?? '', suggestedAmountCents: Number(saved.amount ?? '50') * 100 });
 
       if (saved.amount) {
         setAmount(saved.amount);
@@ -432,9 +445,11 @@ export default function GivingScreen({
     } catch (error) {
       console.warn(extra.restoreFailed, error);
     }
-  }, [extra.restoreFailed]);
+  }, [extra.restoreFailed, currentUser?.uid, activeChurchId]);
 
   useEffect(() => {
+    if (!currentUser || currentUser.isAnonymous || !currentUser.emailVerified) return;
+    let canceled = false;
     const applyCheckoutState = async (search: string) => {
       const checkoutState = getGivingCheckoutState(search);
       const params = new URLSearchParams(search);
@@ -448,9 +463,8 @@ export default function GivingScreen({
           window.history.replaceState({}, '', '/');
           return;
         }
-        const pending = parsePendingGivingCheckoutState(
-          window.sessionStorage.getItem(PENDING_GIVING_STORAGE_KEY)
-        );
+        let pending = pendingCheckoutRef.current;
+        try { pending = parsePendingGivingCheckoutState(window.sessionStorage.getItem(PENDING_GIVING_STORAGE_KEY)) ?? pending; } catch { /* Storage can be unavailable in private browsing. */ }
         if (!checkoutReturnMatchesPendingGiving(pending, givingId, sessionId)) {
           setGivingPhase('payment');
           setCheckoutMessage(extra.confirmMissing);
@@ -460,9 +474,15 @@ export default function GivingScreen({
 
         setGivingPhase('payment');
         setCheckoutMessage(extra.confirming);
-        const status = await waitForGivingStatus(givingId);
+        let status: GivingStatus;
+        try { status = await waitForGivingStatus(givingId); } catch {
+          if (!canceled) setCheckoutMessage(extra.stillConfirming);
+          return;
+        }
+        if (canceled) return;
         if (status === 'completed') {
-          window.sessionStorage.removeItem(PENDING_GIVING_STORAGE_KEY);
+          try { window.sessionStorage.removeItem(PENDING_GIVING_STORAGE_KEY); } catch { /* Memory state still clears. */ }
+          pendingCheckoutRef.current = null;
           setCheckoutMessage('');
           triggerSuccessCelebration();
         } else if (status === 'failed') {
@@ -490,12 +510,14 @@ export default function GivingScreen({
     window.addEventListener(APP_URL_OPENED_EVENT, handleNativeUrl as EventListener);
 
     return () => {
+      canceled = true;
       window.removeEventListener(APP_URL_OPENED_EVENT, handleNativeUrl as EventListener);
     };
-  }, [extra.canceled, extra.confirming, extra.confirmMissing, extra.stillConfirming, extra.stripeFailed]);
+  }, [currentUser?.uid, currentUser?.emailVerified, extra.canceled, extra.confirming, extra.confirmMissing, extra.stillConfirming, extra.stripeFailed]);
 
   const triggerSuccessCelebration = () => {
     setGivingPhase('success');
+    setCampaignTarget(campaign);
     confetti({
       particleCount: 150,
       spread: 70,
@@ -666,6 +688,7 @@ export default function GivingScreen({
   };
 
   const handleCheckout = async () => {
+    if (checkoutInFlight.current) return;
     if (!currentUser || currentUser.isAnonymous) {
       setCheckoutMessage(extra.signInRequired);
       return;
@@ -688,43 +711,58 @@ export default function GivingScreen({
       return;
     }
 
+    checkoutInFlight.current = true;
     setCheckoutLoading(true);
     setCheckoutMessage('');
     try {
       const pendingGiving: PendingGivingCheckoutState = {
+        userId: currentUser.uid,
+        churchId: activeChurchId,
         amount,
         currency: activeChurchDonationCurrency,
         fullName: givingData.fullName,
         email: givingData.email,
         purpose: givingData.purpose,
         anonymous: givingData.anonymous,
+        ...(campaignTarget ? { eventPortalId: campaignTarget.eventId, eventCampaignId: campaignTarget.id } : {}),
       };
-      window.sessionStorage.setItem(
-        PENDING_GIVING_STORAGE_KEY,
-        JSON.stringify(pendingGiving)
-      );
+      let previous = pendingCheckoutRef.current;
+      try { previous = parsePendingGivingCheckoutState(window.sessionStorage.getItem(PENDING_GIVING_STORAGE_KEY)) ?? previous; } catch { /* Use the current in-memory attempt. */ }
+      pendingGiving.requestId = checkoutRequestMatches(previous, pendingGiving)
+        ? previous!.requestId
+        : crypto.randomUUID();
+      pendingCheckoutRef.current = pendingGiving;
+      try { window.sessionStorage.setItem(PENDING_GIVING_STORAGE_KEY, JSON.stringify(pendingGiving)); } catch { /* Retries remain stable for this mounted screen. */ }
       const result = await createGivingCheckoutSession({
+        requestId: pendingGiving.requestId,
         churchId: activeChurchId,
         amountCents,
         currency: activeChurchDonationCurrency,
         purpose: givingData.purpose,
         anonymous: givingData.anonymous,
         donorName: givingData.fullName,
+        ...(campaignTarget ? { eventPortalId: campaignTarget.eventId, eventCampaignId: campaignTarget.id } : {}),
       });
-      window.sessionStorage.setItem(
-        PENDING_GIVING_STORAGE_KEY,
-        JSON.stringify({
-          ...pendingGiving,
-          givingId: result.givingId,
-          sessionId: result.sessionId,
-        })
-      );
+      if (checkoutScopeRef.current !== checkoutScope) return;
+      pendingCheckoutRef.current = { ...pendingGiving, givingId: result.givingId, sessionId: result.sessionId };
+      try { window.sessionStorage.setItem(PENDING_GIVING_STORAGE_KEY, JSON.stringify(pendingCheckoutRef.current)); } catch { /* Native return can use memory state. */ }
       await openExternalUrl(assertStripeCheckoutUrl(result.checkoutUrl, extra.unexpectedCheckoutUrl));
     } catch (error) {
       console.error('Failed to start checkout:', error);
+      if (checkoutScopeRef.current !== checkoutScope) return;
       setCheckoutMessage(extra.unableCheckout);
-      window.sessionStorage.removeItem(PENDING_GIVING_STORAGE_KEY);
+      const errorCode = typeof error === 'object' && error !== null && 'details' in error
+        ? (error.details as { code?: string } | undefined)?.code : '';
+      if (['checkout_expired', 'checkout_request_changed', 'checkout_already_paid'].includes(errorCode ?? '')) {
+        pendingCheckoutRef.current = null;
+        try { window.sessionStorage.removeItem(PENDING_GIVING_STORAGE_KEY); } catch { /* Memory state still clears. */ }
+        if (errorCode === 'checkout_already_paid') {
+          setGivingPhase('none');
+          setFocusReceiptHistory(true);
+        }
+      }
     } finally {
+      checkoutInFlight.current = false;
       setCheckoutLoading(false);
     }
   };
@@ -908,6 +946,10 @@ export default function GivingScreen({
 
   const handlePrintTaxReceipt = () => {
     if (!selectedReceipt) {
+      return;
+    }
+    if (selectedReceipt.jurisdiction === 'CA') {
+      void handleDownloadTaxReceipt(selectedReceipt.id);
       return;
     }
     if (taxReceiptActionBlocked(selectedReceipt)) {
@@ -1343,13 +1385,13 @@ export default function GivingScreen({
                     )}
                     {extra.downloadTaxReceipt}
                   </button>
-                  <button
+                  {selectedReceipt.jurisdiction !== 'CA' && <button
                     onClick={handlePrintTaxReceipt}
                     className="flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-gray-900 px-4 text-[10px] font-black uppercase tracking-widest text-white hover:bg-[#800000]"
                   >
                     <Printer size={15} />
                     {extra.printTaxReceipt}
-                  </button>
+                  </button>}
                 </>
               )}
               <button
@@ -1359,6 +1401,7 @@ export default function GivingScreen({
                 {extra.closeReceipt}
               </button>
             </div>
+            {selectedReceipt.jurisdiction === 'CA' && <p className="tax-receipt-no-print mt-3 text-xs font-semibold text-gray-500">Download the signed PDF for your official receipt. This on-screen summary is not the official document.</p>}
           </div>
         </div>
       </div>
@@ -2079,7 +2122,7 @@ export default function GivingScreen({
               {['25', '50', '100', '250', '500'].map((val) => (
                 <button
                   key={val}
-                  onClick={() => setAmount(val)}
+                  onClick={() => { setAmount(val); setAmountError(''); }}
                   className={`py-4 rounded-2xl font-black text-sm transition-all ${amount === val ? 'bg-[#800000] text-white shadow-lg shadow-red-900/20' : 'bg-gray-50 text-gray-400 hover:bg-gray-100'}`}
                 >
                   {formatDonationAmount(Number(val), 0)}
@@ -2091,9 +2134,15 @@ export default function GivingScreen({
                 </span>
                 <input
                   type="number"
+                  min="0.50"
+                  max="10000"
+                  step="0.01"
+                  aria-label={t.selectAmount}
+                  aria-invalid={Boolean(amountError)}
+                  aria-describedby={amountError ? 'donation-amount-error' : undefined}
                   placeholder={t.other}
                   value={amount === '25' || amount === '50' || amount === '100' || amount === '250' || amount === '500' ? '' : amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => { setAmount(e.target.value); setAmountError(''); }}
                   className="w-full bg-gray-50 border-none rounded-2xl pl-12 pr-4 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all"
                 />
               </div>
@@ -2135,9 +2184,11 @@ export default function GivingScreen({
             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.purpose}</label>
             <select
               value={givingData.purpose}
+              disabled={Boolean(campaignTarget)}
               onChange={(e) => setGivingData({...givingData, purpose: e.target.value})}
               className="w-full bg-gray-50 border-none rounded-2xl px-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 focus:ring-[#800000]/20 transition-all appearance-none"
             >
+              {campaignTarget && <option>{campaignTarget.title}</option>}
               <option>{t.generalFund}</option>
               <option>{t.buildingFund}</option>
               <option>{t.charityOutreach}</option>
@@ -2161,8 +2212,15 @@ export default function GivingScreen({
             </button>
           </div>
 
+          {amountError && <p id="donation-amount-error" role="alert" className="mt-3 text-sm font-bold text-red-600">{amountError}</p>}
+
           <button
             onClick={() => {
+              if (!Number.isFinite(amountCents) || amountCents < 50 || amountCents > 1_000_000) {
+                setAmountError(extra.invalidAmount);
+                return;
+              }
+              setAmountError('');
               if (blockUntilEmailVerified(setTaxReceiptProfileMessage)) {
                 return;
               }

@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { handleEventTicketStripeEvent } from '../eventTickets';
+import { checkoutGivingId, persistGivingCheckoutSession, reserveGivingCheckout } from './checkout-attempt';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, onRequest } from 'firebase-functions/v2/https';
@@ -8,6 +11,7 @@ import { assertFreshAppCheck, assertActiveChurch, assertActiveChurchRole, assert
 import { sanitizedErrorContext } from '../../shared/logging';
 import { renderDonationReceiptEmail } from '../../shared/emailTemplates';
 import { renderTaxReceiptPdfAttachment, TaxReceiptPdfAttachment, TaxReceiptPdfInput } from '../../shared/taxReceiptPdf';
+import { CANADIAN_SIGNING_SETUP_CODE, loadCanadianReceiptSigner } from '../../shared/canadianReceiptSigning';
 import { loadRetainedTaxReceiptPdfAttachment, retainTaxReceiptPdfAttachment, TaxReceiptPdfRetentionError, TAX_RECEIPT_PDF_RETENTION_FAILED_CODE } from '../../shared/taxReceiptRetention';
 import { publicTaxReceiptAuditCode } from '../../shared/taxReceiptAudit';
 import { assertBoolean, assertIntegerInRange, assertMaxLength, assertNonEmptyString, callableDataRecord } from '../../shared/validation';
@@ -21,7 +25,6 @@ import {
   RECEIPT_CLAIM_TIMEOUT_MS,
   RECEIPT_MANAGER_GIVING_SAFE_VERSION,
   STRIPE_CONNECT_SETTLEMENT,
-  STRIPE_FULL_REFUND_VOID_REASON,
   STRIPE_PARTIAL_REFUND_CORRECTED_REASON,
   STRIPE_PARTIAL_REFUND_REVIEW_REASON,
   STRIPE_PLATFORM_SETTLEMENT,
@@ -78,8 +81,7 @@ import {
   loadAnnualPartialRefundDonorIdsForChurch,
   loadReceiptForPdfDownload,
   logAnnualBatchReviewSkips,
-  markAnnualTaxReceiptsForGivingReview,
-  markSingleTaxReceiptForGivingReview,
+  reconcileRefundedGivingReceipts,
   persistAnnualTaxReceiptIssueFailureSummary,
   persistTaxReceiptIssueFailureForGiving,
   safeHttpsErrorDetailCode,
@@ -87,8 +89,6 @@ import {
   taxReceiptEmailDeliveryFailureCode,
   taxReceiptPdfInputFromReceipt,
   taxReceiptPreparationFailedHttpsError,
-  voidAnnualTaxReceiptsForGiving,
-  voidSingleTaxReceiptForGiving,
 } from './operations';
 
 const EVENT_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
@@ -256,9 +256,10 @@ export const createStripeCheckoutSession = onCall(
       throw new HttpsError('internal', 'Unable to start secure checkout right now.');
     }
 
-    const givingRef = db.collection('giving').doc();
+    const givingId = checkoutGivingId(request.auth!.uid, input.requestId);
+    const givingRef = givingId ? db.collection('giving').doc(givingId) : db.collection('giving').doc();
     const now = FieldValue.serverTimestamp();
-    await givingRef.set({
+    const givingRecord = {
       churchId,
       churchName,
       userId: request.auth!.uid,
@@ -279,7 +280,7 @@ export const createStripeCheckoutSession = onCall(
       status: 'creating',
       createdAt: now,
       updatedAt: now,
-    });
+    };
 
     try {
       const appUrl = getAppUrl();
@@ -308,10 +309,10 @@ export const createStripeCheckoutSession = onCall(
           destination: stripeConnectDestination,
         };
       }
-      const session = await stripe.checkout.sessions.create(
-        {
+      const checkoutParameters = {
           mode: 'payment',
-          payment_method_types: ['card'],
+          integration_identifier: 'kandilo_donations_hqzmpvra',
+          expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
           submit_type: 'donate',
           success_url: `${appUrl}/?giving=success&churchId=${encodeURIComponent(churchId)}&givingId=${givingRef.id}${eventDonationTarget.eventId ? `&eventId=${encodeURIComponent(eventDonationTarget.eventId)}` : ''}&session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${appUrl}/?giving=cancel&churchId=${encodeURIComponent(churchId)}&givingId=${givingRef.id}${eventDonationTarget.eventId ? `&eventId=${encodeURIComponent(eventDonationTarget.eventId)}` : ''}`,
@@ -332,7 +333,16 @@ export const createStripeCheckoutSession = onCall(
               },
             },
           ],
-        },
+        };
+      const requestFingerprint = createHash('sha256').update(JSON.stringify({
+        churchId, amountCents, currency: normalizedCurrency, purpose, anonymous,
+        donorName: storedDonorName, eventId: eventDonationTarget.eventId,
+        eventCampaignId: eventDonationTarget.eventCampaignId,
+      })).digest('hex');
+      const attempt = await reserveGivingCheckout(givingRef, givingRecord, requestFingerprint, checkoutParameters);
+      if (attempt.cached) return attempt.cached;
+      const session = await stripe.checkout.sessions.create(
+        attempt.parameters,
         { idempotencyKey: `checkout_${givingRef.id}` }
       );
 
@@ -340,8 +350,8 @@ export const createStripeCheckoutSession = onCall(
         throw new HttpsError('internal', 'Stripe did not return a valid Checkout URL.');
       }
 
-      const checkoutBatch = db.batch();
-      checkoutBatch.set(givingPaymentMetadataRef(givingRef.id), {
+      await persistGivingCheckoutSession(givingRef, {
+        checkoutUrl: session.url,
         churchId,
         userId: request.auth!.uid,
         amountCents,
@@ -360,13 +370,11 @@ export const createStripeCheckoutSession = onCall(
         } : {}),
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      checkoutBatch.update(givingRef, {
+      }, {
         status: 'pending',
         ...givingPrivatePaymentFieldDeletes(),
         updatedAt: FieldValue.serverTimestamp(),
       });
-      await checkoutBatch.commit();
 
       return {
         checkoutUrl: session.url,
@@ -374,10 +382,16 @@ export const createStripeCheckoutSession = onCall(
         sessionId: session.id,
       };
     } catch (error) {
-      await givingRef.update({
-        status: 'failed',
-        failureReason: 'Unable to create Stripe Checkout session.',
-        updatedAt: FieldValue.serverTimestamp(),
+      // Keep an ambiguous Stripe/network failure retryable under the same key.
+      // The provider may have created the session even if its response was lost.
+      await db.runTransaction(async (tx) => {
+        const latest = await tx.get(givingRef);
+        if (latest.exists && latest.get('status') === 'creating') {
+          tx.update(givingRef, {
+            failureReason: 'Unable to create Stripe Checkout session. Retry this donation.',
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
       }).catch(() => undefined);
 
       if (error instanceof HttpsError) {
@@ -436,9 +450,14 @@ export const stripeWebhook = onRequest(
     }
 
     try {
+      if (await handleEventTicketStripeEvent(stripeEvent)) {
+        res.json({ received: true });
+        return;
+      }
       const livemode = stripeEventLivemode(stripeEvent);
       switch (stripeEvent.type as string) {
         case 'checkout.session.completed':
+        case 'checkout.session.async_payment_succeeded':
         case 'checkout.session.expired':
         case 'checkout.session.async_payment_failed': {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -519,14 +538,16 @@ export const stripeWebhook = onRequest(
               return;
             }
 
-            if (stripeEvent.type === 'checkout.session.completed') {
+            if (stripeEvent.type === 'checkout.session.completed' || stripeEvent.type === 'checkout.session.async_payment_succeeded') {
               if (session.payment_status !== 'paid') {
                 tx.set(eventRef, {
                   type: stripeEvent.type,
                   livemode,
                   stripeSessionId: sessionId,
                   givingId: givingRef.id,
-                  status: 'unpaid_session',
+                  status: stripeEvent.type === 'checkout.session.completed' && session.payment_status === 'unpaid'
+                    ? 'awaiting_payment'
+                    : 'unpaid_session',
                   processedAt: FieldValue.serverTimestamp(),
                 });
                 return;
@@ -607,12 +628,17 @@ export const stripeWebhook = onRequest(
           const eventRef = db.collection('stripeWebhookEvents').doc(stripeEvent.id);
           const paymentIntentId = stripeObjectId(charge.payment_intent);
           const refundRecordedAt = timestampFromStripeSeconds(stripeEvent.created) ?? FieldValue.serverTimestamp();
-          let shouldVoidReceipts = false;
-          let shouldMarkReceiptsForReview = false;
-
-          await db.runTransaction(async (tx) => {
+          const receiptGivingId = await db.runTransaction(async (tx) => {
             const existingEvent = await tx.get(eventRef);
             if (existingEvent.exists) {
+              const recorded = existingEvent.data()!;
+              // Older deliveries recorded "processed" before touching receipts.
+              if (recorded.type === 'charge.refunded' && !recorded.receiptReconciledAt
+                && ['processed', 'receipt_reconciliation_pending'].includes(recorded.status)
+                && ['refunded', 'partially_refunded'].includes(recorded.refundStatus)
+                && typeof recorded.givingId === 'string') {
+                return recorded.givingId as string;
+              }
               return;
             }
 
@@ -720,6 +746,20 @@ export const stripeWebhook = onRequest(
             }
 
             const refundStatus = fullRefund ? 'refunded' : 'partially_refunded';
+            tx.set(eventRef, {
+              type: stripeEvent.type,
+              livemode,
+              stripeChargeId: typeof charge.id === 'string' ? charge.id : null,
+              stripePaymentIntentId: paymentIntentId,
+              givingId: givingRef.id,
+              status: 'receipt_reconciliation_pending',
+              refundStatus,
+              amountRefundedCents: refundedCents,
+              processedAt: FieldValue.serverTimestamp(),
+            });
+            if (existingRefundedCents === refundedCents && giving.stripeRefundStatus === refundStatus) {
+              return givingRef.id;
+            }
             const givingUpdate: Record<string, unknown> = {
               ...givingPrivatePaymentFieldDeletes(),
               stripeAmountRefundedCents: refundedCents,
@@ -728,13 +768,11 @@ export const stripeWebhook = onRequest(
             };
 
             if (fullRefund) {
-              shouldVoidReceipts = true;
               givingUpdate.status = 'refunded';
               givingUpdate.stripeRefundStatus = refundStatus;
               givingUpdate.refundedAt = refundRecordedAt;
               givingUpdate.failureReason = 'Donation refunded in Stripe.';
             } else {
-              shouldMarkReceiptsForReview = true;
               givingUpdate.stripeRefundStatus = refundStatus;
               givingUpdate.taxReceiptStatus = 'error';
               givingUpdate.taxReceiptError = STRIPE_PARTIAL_REFUND_REVIEW_REASON;
@@ -759,33 +797,15 @@ export const stripeWebhook = onRequest(
               stripeRefundedAt: refundRecordedAt,
               updatedAt: FieldValue.serverTimestamp(),
             }, { merge: true });
-            tx.set(eventRef, {
-              type: stripeEvent.type,
-              livemode,
-              stripeChargeId: typeof charge.id === 'string' ? charge.id : null,
-              stripePaymentIntentId: paymentIntentId,
-              givingId: givingRef.id,
-              status: 'processed',
-              refundStatus: fullRefund ? 'refunded' : 'partially_refunded',
-              amountRefundedCents: refundedCents,
-              processedAt: FieldValue.serverTimestamp(),
-            });
+            return givingRef.id;
           });
 
-          if (shouldVoidReceipts && givingRef) {
-            await voidSingleTaxReceiptForGiving(givingRef, STRIPE_FULL_REFUND_VOID_REASON, 'stripe');
-            await voidAnnualTaxReceiptsForGiving(givingRef.id, STRIPE_FULL_REFUND_VOID_REASON, 'stripe');
-          } else if (shouldMarkReceiptsForReview && givingRef) {
-            await markSingleTaxReceiptForGivingReview(
-              givingRef,
-              STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-              'stripe'
-            );
-            await markAnnualTaxReceiptsForGivingReview(
-              givingRef.id,
-              STRIPE_PARTIAL_REFUND_REVIEW_REASON,
-              'stripe'
-            );
+          if (receiptGivingId) {
+            await reconcileRefundedGivingReceipts(db.collection('giving').doc(receiptGivingId));
+            await eventRef.update({
+              status: 'processed',
+              receiptReconciledAt: FieldValue.serverTimestamp(),
+            });
           }
           break;
         }
@@ -1102,9 +1122,11 @@ export const downloadTaxReceiptPdf = onCall(
     if (!attachment) {
       let renderedAttachment: TaxReceiptPdfAttachment;
       try {
-        renderedAttachment = await renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails);
+        const signer = await loadCanadianReceiptSigner(optionalTrimmedString(receipt.churchId, 128), receipt);
+        renderedAttachment = await renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined);
       } catch (error) {
         console.error('Tax receipt PDF download generation failed:', sanitizedErrorContext(error));
+        if (error instanceof HttpsError && safeHttpsErrorDetailCode(error)) throw error;
         throw new HttpsError(
           'internal',
           'Tax receipt PDF could not be generated.',
@@ -1115,7 +1137,7 @@ export const downloadTaxReceiptPdf = onCall(
       await assertSingleReceiptCurrentForPdfDownload(receipt);
       await assertAnnualReceiptCurrentForPdfDownload(receipt);
       try {
-        await retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt, renderedAttachment);
+        attachment = (await retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt, renderedAttachment)).attachment;
       } catch (error) {
         console.error('Tax receipt PDF download retention failed:', sanitizedErrorContext(error));
         throw new HttpsError(
@@ -1474,6 +1496,7 @@ async function processCompletedGivingTaxReceiptFollowUp(
     const isRecoverableIssuanceGap =
       isDonorProfileIncomplete || (isMissingEmailOrAmount && !missingEmailOrAmountReceiptExists);
     const isReceiptSetupUnavailable =
+      detailCode === CANADIAN_SIGNING_SETUP_CODE ||
       detailCode === TAX_RECEIPT_SETUP_REQUIRED_CODE ||
       detailCode === CHURCH_TAX_RECEIPTS_NOT_ENABLED_CODE ||
       detailCode === CHURCH_INACTIVE_CODE;

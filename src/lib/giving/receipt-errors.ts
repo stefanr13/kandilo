@@ -47,6 +47,7 @@ export function receiptDeliveryErrorMessage(
       return messages.providerRejected;
     case 'church_inactive':
     case 'church_tax_receipts_not_enabled':
+    case 'tax_receipt_signing_setup_required':
     case 'tax_receipt_setup_required':
       return messages.setupRequired;
     case 'tax_receipt_unsupported_jurisdiction':
@@ -56,6 +57,8 @@ export function receiptDeliveryErrorMessage(
     case 'tax_receipt_invalid_currency':
     case 'tax_receipt_missing_receipt_number':
       return messages.genericIssue;
+    case 'tax_receipt_canada_duplicate_receipts':
+      return 'Canadian annual receipts cannot include gifts already covered by individual official receipts. Keep the individual receipts.';
     case 'tax_receipt_previously_receipted_ack_required':
       return messages.previouslyReceiptedAckRequired;
     case 'stripe_partial_refund_review_required':

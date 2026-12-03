@@ -45,6 +45,9 @@ const givingPrivatePaymentFields = [
   'checkoutSessionExpiresAt',
   'checkoutSessionUrl',
   'checkoutUrl',
+  'checkoutParameters',
+  'checkoutRequestFingerprint',
+  'checkoutRetryUntil',
   'paymentIntentId',
   'paymentStatus',
   'paymentMethodId',
@@ -271,8 +274,15 @@ export function liveCompletedCheckoutEventsQuery(limit = liveCompletedCheckoutLi
             {
               fieldFilter: {
                 field: { fieldPath: 'type' },
-                op: 'EQUAL',
-                value: { stringValue: 'checkout.session.completed' },
+                op: 'IN',
+                value: {
+                  arrayValue: {
+                    values: [
+                      { stringValue: 'checkout.session.completed' },
+                      { stringValue: 'checkout.session.async_payment_succeeded' },
+                    ],
+                  },
+                },
               },
             },
             {
@@ -730,7 +740,7 @@ function givingOmitsPrivatePaymentFields(givingData) {
  */
 function liveCompletedCheckoutEvent(events) {
   return events.find((event) => (
-    event?.data?.type === 'checkout.session.completed'
+    ['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event?.data?.type)
     && event.data.status === 'processed'
     && event.data.livemode === true
     && typeof event.data.givingId === 'string'
@@ -821,7 +831,7 @@ export function evaluateLiveDonationSmoke({
   record(
     checks,
     liveCompletedCheckout !== null,
-    'Recent live checkout.session.completed webhook was processed',
+    'Recent live paid Checkout webhook was processed',
     'Complete a small live Checkout donation after deploy.'
   );
   record(

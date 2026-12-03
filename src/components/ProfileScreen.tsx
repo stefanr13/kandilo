@@ -1,3 +1,5 @@
+import { configuredWebPushKey } from '../lib/webPush';
+import { Capacitor } from '@capacitor/core';
 import { useRef, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -205,6 +207,7 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
         && formData.preferredLanguage !== profileBaseline.preferredLanguage
         && fullName === profileBaseline.fullName.trim()
         && formData.cell.trim() === profileBaseline.cell.trim()
+        && formData.showInDirectory === profileBaseline.showInDirectory
         && formData.taxReceiptLegalName.trim() === profileBaseline.taxReceiptLegalName.trim()
         && formData.taxReceiptAddress.line1.trim() === profileBaseline.taxReceiptAddress.line1.trim()
         && formData.taxReceiptAddress.line2.trim() === profileBaseline.taxReceiptAddress.line2.trim()
@@ -612,6 +615,20 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
             </div>
           </div>
 
+          <label className="flex items-center gap-4 rounded-2xl bg-gray-50 p-5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={formData.showInDirectory}
+              onChange={(event) => setFormData({ ...formData, showInDirectory: event.target.checked })}
+              disabled={!profileBaseline || profileSaving}
+              className="h-5 w-5 accent-[#800000]"
+            />
+            <span>
+              <span className="block text-sm font-bold text-gray-900">{t.showInDirectory}</span>
+              <span className="block text-xs text-gray-500">{t.showInDirectorySub}</span>
+            </span>
+          </label>
+
           <div className="space-y-2">
             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">{t.preferredLanguage}</label>
             <div className="relative">
@@ -800,18 +817,20 @@ export default function ProfileScreen({ onBack, language, onLanguageChange, user
               {t.changePassword}
             </button>
 
-            <button type="button" disabled={notificationSaving || !user?.emailVerified}
-              onClick={() => {
-                if (!user) return;
-                setNotificationSaving(true);
-                void import('../lib/notifications').then(({ requestNotificationPermission }) => requestNotificationPermission(user.uid))
-                  .then((enabled) => setProfileMessage(enabled ? 'Notifications enabled on this device.' : 'Notifications are not enabled. Check this device’s notification settings.'))
-                  .catch(() => setProfileMessage('Unable to enable notifications. Please try again.'))
-                  .finally(() => setNotificationSaving(false));
-              }}
-              className="w-full rounded-3xl border border-gray-200 bg-white px-5 py-4 text-sm font-bold disabled:opacity-50">
-              {notificationSaving ? 'Enabling notifications…' : 'Enable notifications'}
-            </button>
+            {(Capacitor.isNativePlatform() || configuredWebPushKey()) && (
+              <button type="button" disabled={notificationSaving || !user?.emailVerified}
+                onClick={() => {
+                  if (!user) return;
+                  setNotificationSaving(true);
+                  void import('../lib/notifications').then(({ requestNotificationPermission }) => requestNotificationPermission(user.uid))
+                    .then((enabled) => setProfileMessage(enabled ? 'Notifications enabled on this device.' : 'Notifications are not enabled. Check this device’s notification settings.'))
+                    .catch(() => setProfileMessage('Unable to enable notifications. Please try again.'))
+                    .finally(() => setNotificationSaving(false));
+                }}
+                className="w-full rounded-3xl border border-gray-200 bg-white px-5 py-4 text-sm font-bold disabled:opacity-50">
+                {notificationSaving ? 'Enabling notifications…' : 'Enable notifications'}
+              </button>
+            )}
 
             <button type="button" onClick={() => { setDeleteConfirm((value) => !value); setDeleteError(''); }}
               aria-expanded={deleteConfirm} disabled={deleting}

@@ -1,4 +1,5 @@
 import * as v1 from 'firebase-functions/v1';
+import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../shared/firebase';
 import { getStorage } from 'firebase-admin/storage';
 import { AUTH_TRIGGER_REGION } from '../shared/regions';
@@ -6,7 +7,8 @@ import { normalizeEmail } from '../shared/security';
 
 export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRIGGER_REGION).auth.user().onDelete(async (user) => {
   const uid = user.uid;
-  const email = user.email ? normalizeEmail(user.email) : null;
+  // An unverified signup does not prove ownership of the recipient's mailbox.
+  const email = user.email && user.emailVerified ? normalizeEmail(user.email) : null;
 
   const membershipsSnap = await db
     .collection('users')
@@ -14,12 +16,13 @@ export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRI
     .collection('churchMemberships')
     .get();
 
-  const [sentInvitesSnap, receivedInvitesSnap, tokenOwners, memberDocs, customerOrders] = await Promise.all([
+  const [sentInvitesSnap, receivedInvitesSnap, tokenOwners, memberDocs, customerOrders, ticketPurchases] = await Promise.all([
     db.collection('invitations').where('invitedBy', '==', uid).get(),
     email ? db.collection('invitations').where('inviteeEmail', '==', email).get() : null,
     db.collection('pushTokenOwners').where('userId', '==', uid).get(),
     db.collectionGroup('members').where('userId', '==', uid).get(),
     db.collection('eventOrderPrivate').where('requestUserId', '==', uid).get(),
+    db.collection('eventTicketPurchases').where('userId', '==', uid).get(),
   ]);
 
   const BATCH_LIMIT = 490;
@@ -49,7 +52,7 @@ export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRI
   opCount++;
 
   const extraDeletes = new Map<string, FirebaseFirestore.DocumentReference>();
-  for (const doc of [...sentInvitesSnap.docs, ...(receivedInvitesSnap?.docs ?? []), ...tokenOwners.docs, ...memberDocs.docs]) {
+  for (const doc of [...sentInvitesSnap.docs, ...(receivedInvitesSnap?.docs ?? []), ...memberDocs.docs]) {
     extraDeletes.set(doc.ref.path, doc.ref);
   }
   for (const ref of extraDeletes.values()) {
@@ -65,8 +68,23 @@ export const onUserDeleted = v1.runWith({ failurePolicy: true }).region(AUTH_TRI
     }
     await flushIfNeeded(); currentBatch.delete(privateOrder.ref); opCount++;
   }
+  for (const purchase of ticketPurchases.docs) {
+    if (purchase.data().checkoutParams?.customer_email) {
+      await flushIfNeeded();
+      currentBatch.update(purchase.ref, { 'checkoutParams.customer_email': FieldValue.delete() });
+      opCount++;
+    }
+  }
 
   await currentBatch.commit();
+  // A shared device may register for another account while deletion is running.
+  // Only remove ownership that still belongs to the deleted account at commit.
+  for (const tokenOwner of tokenOwners.docs) {
+    await db.runTransaction(async (tx) => {
+      const currentOwner = await tx.get(tokenOwner.ref);
+      if (currentOwner.data()?.userId === uid) tx.delete(tokenOwner.ref);
+    });
+  }
   await getStorage().bucket().deleteFiles({ prefix: `users/${uid}/` });
   console.log(`Cleaned up Firestore data for deleted user ${uid}`);
 });

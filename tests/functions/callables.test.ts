@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { initializeApp as initializeAdminApp, deleteApp as deleteAdminApp, getApps } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
@@ -643,6 +645,56 @@ describe('Cloud Functions emulator', () => {
     );
   });
 
+  it('bootstraps a legacy parish public profile and removes it when the parish is inactive', async () => {
+    const churchId = 'legacy-public-parish';
+    const church = adminDb.doc(`churches/${churchId}`);
+    const profile = church.collection('public').doc('profile');
+    const user = { uid: 'other-1', email: 'other@example.com' };
+    await church.set({
+      ...churchData(), showSaintDays: true, staffNotes: 'private',
+      taxReceiptSettings: {
+        enabled: true, jurisdiction: 'US', eligibilityConfirmed: true,
+        organizationName: 'St. Nicholas', organizationAddress: 'Parish address', taxId: 'private-id',
+      },
+    });
+    // Seed a missing projection even if the creation trigger already ran.
+    await profile.delete();
+    await expectCallableFails(callCallable('initializePublicChurchProfile', { churchId }), 'unauthenticated');
+    await expectCallableFails(callCallable('initializePublicChurchProfile', { churchId: '../invalid' }, user), 'invalid-argument');
+    await callCallable('initializePublicChurchProfile', { churchId }, user);
+    const data = (await profile.get()).data();
+    expect(data).toMatchObject({ name: 'St. Nicholas', isActive: true, showSaintDays: true, receiptIssuanceState: 'ready' });
+    expect(data).not.toHaveProperty('staffNotes');
+    expect(data).not.toHaveProperty('taxReceiptSettings');
+    expect(JSON.stringify(data)).not.toContain('private-id');
+    await church.update({ isActive: false });
+    await callCallable('initializePublicChurchProfile', { churchId }, user);
+    expect((await profile.get()).exists).toBe(false);
+  });
+
+  it('accepts role and avatar edits on a membership created by joinChurch', async () => {
+    const user = { uid: 'other-1', email: 'other@example.com' };
+    await callCallable('joinChurch', { churchId: CHURCH_ID }, user);
+    const path = `churches/${CHURCH_ID}/members/${user.uid}`;
+    expect((await adminDb.doc(path).get()).data()).not.toHaveProperty('ministry');
+    const [host, port] = FIRESTORE_EMULATOR_HOST.split(':');
+    const rules = await initializeTestEnvironment({ projectId: PROJECT_ID, firestore: { host, port: Number(port) } });
+    try {
+      const context = (uid: string) => rules.authenticatedContext(uid, {
+        email_verified: true, firebase: { sign_in_provider: 'password' },
+      }).firestore();
+      const owner = context(user.uid).doc(path);
+      await owner.update({ photoURL: 'https://example.com/avatar.jpg' });
+      await context('priest-1').doc(path).update({ role: 'treasurer' });
+      await expect(owner.update({ role: 'priest' })).rejects.toMatchObject({ code: 'permission-denied' });
+      expect((await adminDb.doc(path).get()).data()).toMatchObject({
+        photoURL: 'https://example.com/avatar.jpg', role: 'treasurer',
+      });
+    } finally {
+      await rules.cleanup();
+    }
+  });
+
   it('rejects malformed callable payloads before side effects', async () => {
     await expectCallableFails(
       callCallable('joinChurch', null, {
@@ -969,6 +1021,49 @@ describe('Cloud Functions emulator', () => {
       ),
       'permission-denied'
     );
+  });
+
+  it('lets parish staff manage campaigns without cross-event writes or client-controlled currency', async () => {
+    await adminDb.doc('eventPortals/campaign-event').set({ churchId: CHURCH_ID, status: 'draft' });
+    await adminDb.doc('eventPortals/other-campaign-event').set({ churchId: CHURCH_ID, status: 'draft' });
+    const input = { eventId: 'campaign-event', title: 'Roof fund', description: 'Repair the roof.', suggestedAmountCents: 2500, active: true };
+    await expectCallableFails(callCallable('upsertEventCampaign', input, { uid: 'member-1', email: 'member@example.com' }), 'permission-denied');
+    const result = await callCallable<typeof input, { campaignId: string }>('upsertEventCampaign', input, { uid: 'admin-1', email: 'admin@example.com' });
+    expect((await adminDb.doc(`eventCampaigns/${result.campaignId}`).get()).data()).toMatchObject({ ...input, currency: 'USD' });
+    await expectCallableFails(callCallable('upsertEventCampaign', { ...input, eventId: 'other-campaign-event', campaignId: result.campaignId }, { uid: 'admin-1', email: 'admin@example.com' }), 'not-found');
+    await expectCallableFails(callCallable('upsertEventCampaign', { ...input, suggestedAmountCents: 1.5 }, { uid: 'admin-1', email: 'admin@example.com' }), 'invalid-argument');
+    await callCallable('upsertEventCampaign', { ...input, campaignId: result.campaignId, active: false }, { uid: 'admin-1', email: 'admin@example.com' });
+    expect((await adminDb.doc(`eventCampaigns/${result.campaignId}`).get()).get('active')).toBe(false);
+  });
+
+  it('recovers donation checkout retries without duplicate records and refuses changed or paid requests', async () => {
+    const input = { churchId: CHURCH_ID, amountCents: 5000, requestId: randomUUID() };
+    const user = { uid: 'member-1', email: 'member@example.com' };
+    const first = await callCallable<typeof input, { givingId: string; sessionId: string; checkoutUrl: string }>('createStripeCheckoutSession', input, user);
+    const retry = await callCallable('createStripeCheckoutSession', input, user);
+    expect(retry).toEqual(first);
+    expect((await adminDb.collection('giving').count().get()).data().count).toBe(1);
+    await expectCallableFails(callCallable('createStripeCheckoutSession', { ...input, amountCents: 6000 }, user), 'failed-precondition');
+    await adminDb.doc(`giving/${first.givingId}`).update({ status: 'refunded' });
+    await expectCallableFails(callCallable('createStripeCheckoutSession', input, user), 'already-exists');
+    expect((await adminDb.doc(`giving/${first.givingId}`).get()).get('status')).toBe('refunded');
+  });
+
+  it('fulfills a delayed donation only after async payment success and ignores later failures', async () => {
+    const user = { uid: 'member-1', email: 'member@example.com' };
+    const result = await callCallable<unknown, { givingId: string; sessionId: string }>('createStripeCheckoutSession', {
+      churchId: CHURCH_ID, amountCents: 5000, requestId: randomUUID(),
+    }, user);
+    const session = { id: result.sessionId, payment_status: 'unpaid', payment_intent: 'pi_delayed_donation', amount_total: 5000, currency: 'usd',
+      metadata: { givingId: result.givingId, churchId: CHURCH_ID, userId: user.uid, amountCents: '5000', currency: 'usd' } };
+    const event = { id: `evt_delayed_${randomUUID()}`, type: 'checkout.session.completed', livemode: false, created: Math.floor(Date.now() / 1000), data: { object: session } };
+    await postFunction('stripeWebhook', event, { 'stripe-signature': 'sig_test' });
+    expect((await adminDb.doc(`giving/${result.givingId}`).get()).get('status')).toBe('pending');
+    expect((await adminDb.doc(`stripeWebhookEvents/${event.id}`).get()).get('status')).toBe('awaiting_payment');
+    await postFunction('stripeWebhook', { ...event, id: `evt_paid_${randomUUID()}`, type: 'checkout.session.async_payment_succeeded', data: { object: { ...session, payment_status: 'paid' } } }, { 'stripe-signature': 'sig_test' });
+    expect((await adminDb.doc(`giving/${result.givingId}`).get()).get('status')).toBe('completed');
+    await postFunction('stripeWebhook', { ...event, id: `evt_failed_${randomUUID()}`, type: 'checkout.session.async_payment_failed' }, { 'stripe-signature': 'sig_test' });
+    expect((await adminDb.doc(`giving/${result.givingId}`).get()).get('status')).toBe('completed');
   });
 
   it('validates and persists event donation metadata before hosted Checkout', async () => {
@@ -5137,6 +5232,8 @@ describe('Cloud Functions emulator', () => {
       correctionForReceiptId: originalAnnualReceiptId,
       correctionSourceReason: 'stripe_partial_refund_corrected_reissue',
     });
+    expect(correctedReceipt.data()?.replacesReceiptNumbers).toContain(oldReceipt.data()?.receiptNumber);
+    expect(correctedSummary.data()).not.toHaveProperty('replacesReceiptNumbers');
     expect(correctedReceipt.data()?.partialRefundGivingIds).toEqual(['annual-partial-corrected-1']);
     expect(correctedReceipt.data()?.contributions).toEqual([
       {
@@ -9455,6 +9552,14 @@ describe('Cloud Functions emulator', () => {
     );
   });
 
+  it('keeps optional AI providers disabled until the server rollout is enabled', async () => {
+    const admin = { uid: 'admin-1', email: 'admin@example.com' };
+    await expectCallableFails(callCallable('faithAiChat', { message: 'Hello' }, admin), 'failed-precondition');
+    for (const name of ['generatePostContent', 'previewPostTranslations']) {
+      await expectCallableFails(callCallable(name, { churchId: CHURCH_ID, prompt: 'Sunday service' }, admin), 'failed-precondition');
+    }
+  });
+
   it('rejects malformed AI writer inputs before provider calls', async () => {
     await expectCallableFails(
       callCallable(
@@ -9894,7 +9999,7 @@ describe('Cloud Functions emulator', () => {
       )
     ).rejects.toMatchObject({
       status: 'INVALID_ARGUMENT',
-      message: expect.stringContaining('Canada/CRA tax receipts cannot be enabled'),
+      message: expect.stringContaining('Canadian receipts require complete CRA legal details'),
     });
 
     await expect(
@@ -10099,6 +10204,40 @@ describe('Cloud Functions emulator', () => {
     });
   });
 
+  it('prepares all 51 eligible donors over two scheduled annual receipt runs', async () => {
+    const year = new Date().getUTCFullYear() - 1;
+    await adminDb.doc(`churches/${CHURCH_ID}`).update({
+      timezone: 'UTC',
+      taxReceiptSettings: {
+        enabled: true, jurisdiction: 'US', eligibilityConfirmed: true,
+        organizationName: 'St. Nicholas', organizationAddress: '123 Church Street, Chicago, IL',
+        taxId: '12-3456789', receiptPrefix: 'STN', annualPreparationEnabled: true,
+      },
+    });
+    const donors = Array.from({ length: 51 }, (_, i) => `scheduled-${String(i).padStart(2, '0')}`);
+    const imported = await adminAuth.importUsers(donors.map((uid) => ({
+      uid, email: `${uid}@example.com`, emailVerified: true,
+    })));
+    expect(imported.failureCount).toBe(0);
+    await setDocsInBatches(donors.flatMap((uid) => [
+      { path: `users/${uid}`, data: { taxReceiptLegalName: uid, taxReceiptAddress: testTaxReceiptAddress() } },
+      { path: `giving/${uid}`, data: {
+        churchId: CHURCH_ID, userId: uid, status: 'completed', amount: 25,
+        amountCents: 2500, currency: 'USD', completedAt: Timestamp.fromDate(new Date(`${year}-06-01T12:00:00Z`)),
+      } },
+    ]));
+    // test:functions builds the Functions runtime before starting the emulators.
+    const { prepareYearEndAnnualTaxReceipts } = createRequire(import.meta.url)('../../functions/lib/modules/giving/operations');
+    const receipts = adminDb.collection('taxReceipts').where('churchId', '==', CHURCH_ID);
+    await prepareYearEndAnnualTaxReceipts.run({ scheduleTime: new Date().toISOString() });
+    expect((await receipts.get()).size).toBe(50);
+    const last = adminDb.doc(`taxReceipts/${annualTaxReceiptDocId(CHURCH_ID, donors[50], year)}`);
+    expect((await last.get()).exists).toBe(false);
+    await prepareYearEndAnnualTaxReceipts.run({ scheduleTime: new Date().toISOString() });
+    expect((await receipts.get()).size).toBe(51);
+    expect((await last.get()).get('status')).toBe('issued');
+  }, 120_000);
+
   it('returns super-admin stats with membership, content, and giving aggregates', async () => {
     await Promise.all([
       adminDb.doc('events/event-stats-1').set({
@@ -10115,7 +10254,19 @@ describe('Cloud Functions emulator', () => {
         churchId: CHURCH_ID,
         status: 'completed',
         amount: 123.45,
+        currency: 'usd',
       }),
+      adminDb.doc('giving/giving-stats-cad').set({ churchId: CHURCH_ID, status: 'completed', amount: 50, currency: 'CAD' }),
+      ...['USD', 'CAD'].flatMap((currency) => [
+        adminDb.doc(`giving/partial-stats-${currency}`).set({
+          churchId: CHURCH_ID, status: 'completed', amount: 100, currency, stripeAmountRefundedCents: 4000,
+        }),
+        adminDb.doc(`giving/refunded-stats-${currency}`).set({
+          churchId: CHURCH_ID, status: 'refunded', amount: 200, currency, stripeAmountRefundedCents: 20000,
+        }),
+      ]),
+      adminDb.doc('giving/giving-stats-unknown').set({ churchId: CHURCH_ID, status: 'completed', amount: 10 }),
+      adminDb.doc('giving/giving-stats-pending').set({ churchId: CHURCH_ID, status: 'pending', amount: 999, currency: 'USD' }),
       adminDb.doc('churches/church-missing-active-flag').set({
         name: 'Legacy Missing Active Flag',
         city: 'Chicago',
@@ -10148,7 +10299,9 @@ describe('Cloud Functions emulator', () => {
       adminCount: 1,
       eventCount: 1,
       newsletterCount: 1,
-      donationTotal: 123.45,
+      donationTotal: 303.45,
+      donationTotals: [{ currency: 'USD', amount: 183.45 }, { currency: 'CAD', amount: 110 }],
+      unclassifiedDonationCount: 1,
     });
     expect(result.stats.find((stats) => stats.churchId === 'church-missing-active-flag')).toMatchObject({
       isActive: false,
@@ -10158,6 +10311,24 @@ describe('Cloud Functions emulator', () => {
       callCallable('getSuperAdminStats', {}, { uid: 'admin-1', email: 'admin@example.com' }),
       'permission-denied'
     );
+  });
+
+  it('paginates church statistics without omissions at the page boundary', async () => {
+    const batch = adminDb.batch();
+    for (let index = 0; index < 52; index++) {
+      batch.set(adminDb.doc(`churches/stats-page-${String(index).padStart(3, '0')}`), { name: `Parish ${index}`, isActive: true });
+    }
+    await batch.commit();
+    type Page = { stats: Array<{ churchId: string }>; nextCursor: string | null };
+    const first = await callCallable<Record<string, never>, Page>('getSuperAdminStats', {}, SUPER_ADMIN_AUTH);
+    expect(first.stats).toHaveLength(50);
+    expect(first.nextCursor).toBe(first.stats[49].churchId);
+    const second = await callCallable<{ cursor: string }, Page>('getSuperAdminStats', { cursor: first.nextCursor! }, SUPER_ADMIN_AUTH);
+    expect(second.nextCursor).toBeNull();
+    const ids = [...first.stats, ...second.stats].map((church) => church.churchId);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((id) => id.startsWith('stats-page-'))).toHaveLength(52);
+    await expectCallableFails(callCallable('getSuperAdminStats', { cursor: 'bad/path' }, SUPER_ADMIN_AUTH), 'invalid-argument');
   });
 
   it('returns redacted payment operations readiness to SuperAdmins only', async () => {
@@ -12689,6 +12860,41 @@ describe('Cloud Functions emulator', () => {
     });
   });
 
+  it.each(['processed', 'receipt_reconciliation_pending'])(
+    'finishes interrupted refund receipt work from a %s marker using current cumulative giving',
+    async (status) => {
+      const givingId = 'interrupted-refund';
+      const event = {
+        id: 'evt_interrupted', type: 'charge.refunded', livemode: false,
+        data: { object: { id: 'ch_interrupted', payment_intent: 'pi_interrupted',
+          amount: 10000, amount_refunded: 3000, currency: 'usd', refunded: false } },
+      };
+      await setDocsInBatches([
+        { path: `giving/${givingId}`, data: {
+          churchId: CHURCH_ID, userId: 'member-1', status: 'refunded', amountCents: 10000, currency: 'USD',
+          stripeAmountRefundedCents: 10000, stripeRefundStatus: 'refunded', taxReceiptId: givingId, taxReceiptStatus: 'issued',
+        } },
+        { path: `taxReceipts/${givingId}`, data: { churchId: CHURCH_ID, userId: 'member-1', status: 'issued', kind: 'single', givingId } },
+        { path: 'taxReceipts/annual-interrupted', data: { churchId: CHURCH_ID, userId: 'member-1', status: 'issued', kind: 'annual', givingIds: [givingId] } },
+        { path: `stripeWebhookEvents/${event.id}`, data: {
+          type: event.type, status, givingId, refundStatus: 'partially_refunded', amountRefundedCents: 3000,
+        } },
+      ]);
+      for (let delivery = 0; delivery < 2; delivery += 1) {
+        await expect(postFunction('stripeWebhook', event, { 'stripe-signature': 'sig_test' }))
+          .resolves.toMatchObject({ status: 200 });
+        expect((await adminDb.doc(`giving/${givingId}`).get()).get('taxReceiptStatus')).toBe('voided');
+        for (const id of [givingId, 'annual-interrupted']) {
+          expect((await adminDb.doc(`taxReceipts/${id}`).get()).get('status')).toBe('voided');
+        }
+        const marker = await adminDb.doc(`stripeWebhookEvents/${event.id}`).get();
+        expect(marker.get('status')).toBe('processed');
+        expect(marker.get('receiptReconciledAt')).toBeTruthy();
+        expect((await adminDb.collection('taxReceiptEvents').where('action', '==', 'voided').get()).size).toBe(2);
+      }
+    }
+  );
+
   it('recovers Checkout completion when Stripe session persistence was interrupted', async () => {
     const givingId = 'giving-checkout-session-update-lost';
     const completedAt = Math.floor(new Date('2026-02-01T18:30:00Z').getTime() / 1000);
@@ -13748,15 +13954,33 @@ describe('Cloud Functions emulator', () => {
     const recoveredGiving = await waitFor(
       async () => (await adminDb.doc(`giving/${givingId}`).get()).data(),
       (data) => data?.taxReceiptStatus === 'not_configured',
-      'Canadian unsupported tax receipt follow-up'
+      'Canadian incomplete legal tax receipt follow-up'
     );
     expect(recoveredGiving).toMatchObject({
       status: 'completed',
       taxReceiptStatus: 'not_configured',
-      taxReceiptError: 'tax_receipt_unsupported_jurisdiction',
-      taxReceiptEmailError: 'tax_receipt_unsupported_jurisdiction',
+      taxReceiptError: 'tax_receipt_setup_required',
     });
     expect((await adminDb.doc(`taxReceipts/${givingId}`).get()).exists).toBe(false);
+  });
+
+  it('requires a real private Canadian signing certificate before allocating an official receipt number', async () => {
+    const givingId = 'giving-ca-signing-required';
+    await adminDb.doc(`churches/${CHURCH_ID}`).update({ country: 'CA', timezone: 'America/Edmonton', taxReceiptSettings: {
+      enabled: true, eligibilityConfirmed: true, jurisdiction: 'CA', organizationName: 'St. Nicholas Orthodox Church',
+      organizationAddress: '123 Church Street, Edmonton, AB', taxId: '123456789RR0001', receiptPrefix: 'STN',
+      autoIssue: false, receiptIssueLocation: 'Edmonton, Alberta', authorizedSignerName: 'Parish Treasurer',
+      secureElectronicSignatureConfigured: true, receiptCopiesRetentionConfirmed: true,
+    } });
+    await adminDb.doc(`giving/${givingId}`).set({ churchId: CHURCH_ID, churchName: 'St. Nicholas', userId: 'member-1',
+      amount: 25, amountCents: 2500, currency: 'CAD', purpose: 'General Fund', status: 'completed', anonymous: false,
+      donorEmail: '', completedAt: Timestamp.fromDate(new Date('2026-05-24T16:00:00Z')), createdAt: FieldValue.serverTimestamp() });
+    const counterRef = adminDb.doc(`taxReceiptCounters/${CHURCH_ID}_2026`);
+    const beforeCounter = (await counterRef.get()).data();
+    await expect(callCallable('sendTaxReceipt', { givingId }, { uid: 'member-1', email: 'member@example.com' }))
+      .rejects.toMatchObject({ status: 'FAILED_PRECONDITION', body: { error: { details: { errorCode: 'tax_receipt_signing_setup_required' } } } });
+    expect((await adminDb.doc(`taxReceipts/${givingId}`).get()).exists).toBe(false);
+    expect((await counterRef.get()).data()).toEqual(beforeCounter);
   });
 
   it('marks Stripe-completed donations ready when tax receipts are configured for manual issuance', async () => {
@@ -14692,6 +14916,7 @@ describe('Cloud Functions emulator', () => {
           eventId: 'festival-2026',
           status: 'completed',
           amountCents: 5000,
+          stripeAmountRefundedCents: 1000,
           currency: 'CAD',
         },
       },
@@ -14703,6 +14928,13 @@ describe('Cloud Functions emulator', () => {
           status: 'completed',
           amount: 12.34,
           currency: 'CAD',
+        },
+      },
+      {
+        path: 'giving/gift-refunded',
+        data: {
+          churchId: CHURCH_ID, eventId: 'festival-2026', status: 'refunded',
+          amountCents: 7000, stripeAmountRefundedCents: 7000, currency: 'CAD',
         },
       },
       {
@@ -14782,7 +15014,7 @@ describe('Cloud Functions emulator', () => {
       pendingFoodOrders: 1,
       foodItemsSold: 5,
       donationCount: 3,
-      donationCents: 8334,
+      donationCents: 7334,
       truncated: false,
       multiCurrency: false,
     });
@@ -15018,11 +15250,21 @@ describe('Cloud Functions emulator', () => {
       { uid: 'member-1', email: 'member@example.com' }
     );
     expect(order.totalCents).toBe(2400);
+    const staleEdit = {
+      eventId: 'food-inventory', menuItemId: menuResult.menuItemId, category: 'Food', name: 'Cevapi plate',
+      description: 'Updated after the sale', priceCents: 1200, currency: 'CAD', available: true, soldOut: false,
+      maxPerOrder: 5, inventoryMode: 'tracked', quantityAvailable: 2, sortOrder: 0,
+      previousInventory: { inventoryMode: 'tracked', quantityAvailable: 2, soldOut: false },
+    };
+    const editor = { uid: 'priest-1', email: 'priest@example.com' };
+    await callCallable('upsertEventMenuItem', staleEdit, editor);
+    await expectCallableFails(callCallable('upsertEventMenuItem', { ...staleEdit, quantityAvailable: 5 }, editor), 'failed-precondition');
     expect((await adminDb.doc(`eventMenuItems/${menuResult.menuItemId}`).get()).data()).toMatchObject({
       inventoryMode: 'tracked',
       quantityAvailable: 0,
       quantitySold: 2,
       soldOut: true,
+      description: 'Updated after the sale',
     });
     await expectCallableFails(
       callCallable(
@@ -15074,6 +15316,8 @@ describe('Cloud Functions emulator', () => {
       quantitySold: 0,
       soldOut: false,
     });
+    await callCallable('upsertEventMenuItem', { ...staleEdit, quantityAvailable: 5 }, editor);
+    expect((await adminDb.doc(`eventMenuItems/${menuResult.menuItemId}`).get()).get('quantityAvailable')).toBe(5);
     await expect(callCallable(
       'deleteEventMenuItem',
       { eventId: 'food-inventory', menuItemId: menuResult.menuItemId },
@@ -15120,6 +15364,27 @@ describe('Production regression paths', () => {
     );
   });
 
+  it('does not erase recipient invitations when an unverified email account is deleted', async () => {
+    const uid = 'other-1';
+    await adminAuth.updateUser(uid, { emailVerified: false });
+    await adminDb.doc('invitations/unverified-recipient').set({ inviteeEmail: 'other@example.com', invitedBy: 'priest-1', status: 'pending' });
+    await adminDb.doc('invitations/unverified-sender').set({ inviteeEmail: 'unrelated@example.com', invitedBy: uid, status: 'pending' });
+    await adminAuth.deleteUser(uid);
+    await waitFor(async () => (await adminDb.doc(`users/${uid}`).get()).exists, (exists) => !exists, 'unverified account cleanup');
+    expect((await adminDb.doc('invitations/unverified-recipient').get()).exists).toBe(true);
+    expect((await adminDb.doc('invitations/unverified-sender').get()).exists).toBe(false);
+  });
+
+  it('preserves directory consent when self-joining another parish', async () => {
+    const actor = { uid: 'other-1', email: 'other@example.com' };
+    await callCallable('joinChurch', { churchId: CHURCH_ID }, actor);
+    expect((await adminDb.doc(`churches/${CHURCH_ID}/members/${actor.uid}`).get()).data()?.showInDirectory).toBe(false);
+    await adminDb.doc(`users/${actor.uid}`).update({ showInDirectory: true });
+    await adminDb.doc('churches/directory-opt-in').set(churchData());
+    await callCallable('joinChurch', { churchId: 'directory-opt-in' }, actor);
+    expect((await adminDb.doc(`churches/directory-opt-in/members/${actor.uid}`).get()).data()?.showInDirectory).toBe(true);
+  });
+
   it('requires genuine verified email and serializes concurrent self-joins at the cap', async () => {
     await adminAuth.updateUser('other-1', { emailVerified: false });
     await expectCallableFails(callCallable('joinChurch', { churchId: CHURCH_ID }, { uid: 'other-1', email: 'other@example.com' }), 'failed-precondition');
@@ -15134,13 +15399,15 @@ describe('Production regression paths', () => {
     await adminDb.doc('eventPortals/production-event').set({ ...portalData(), createdBy: 'private-uid' });
     await adminDb.doc('eventMenuItems/public-meal').set({ eventId: 'production-event', name: 'Meal', available: true, priceCents: 1000, prepNotes: 'Private note' });
     await adminDb.doc('eventMenuItems/hidden-meal').set({ eventId: 'production-event', name: 'Hidden', available: false });
-    await adminDb.doc('eventAnnouncements/public-news').set({ eventId: 'production-event', title: 'Welcome', status: 'sent', sentAt: Timestamp.now(), recipientEmails: ['private@example.com'] });
+    await adminDb.doc('eventAnnouncements/public-news').set({ eventId: 'production-event', title: 'Welcome', status: 'sent', channels: ['inApp'], sentAt: Timestamp.now(), recipientEmails: ['private@example.com'] });
+    await adminDb.doc('eventAnnouncements/email-news').set({ eventId: 'production-event', title: 'Email update', status: 'sent', channels: ['email'], sentAt: Timestamp.now() });
     const result = await callCallable<unknown, { portal: Record<string, unknown>; menuItems: Record<string, unknown>[]; announcements: Record<string, unknown>[] }>('getPublicEventContent', { eventId: 'production-event' });
     expect(result.portal.title).toBe('Parish picnic');
     expect(result.portal).not.toHaveProperty('createdBy');
     expect(result.menuItems).toEqual([expect.objectContaining({ id: 'public-meal', name: 'Meal' })]);
     expect(result.menuItems[0]).not.toHaveProperty('prepNotes');
     expect(result.announcements[0]).not.toHaveProperty('recipientEmails');
+    expect(result.announcements.map((row) => row.id)).toEqual(['public-news']);
     const featured = await callCallable<unknown, { portals: unknown[] }>('getFeaturedEventPortals', { churchIds: [CHURCH_ID] });
     expect(featured.portals).toHaveLength(1);
     await adminDb.doc(`churches/${CHURCH_ID}`).update({ isActive: false });
@@ -15174,7 +15441,7 @@ describe('Production regression paths', () => {
     const scan = () => callCallable<unknown, { admitted: boolean; result: string }>('scanEventTicket', { eventId: 'production-event', code: 'PRIVATE-TICKET-CODE', confirmReEntry: true }, staff);
     expect(await scan()).toMatchObject({ admitted: false, result: 'invalid' });
     await adminDb.doc('eventTickets/production-ticket').update({ status: 'checked_in', scanCount: 1 });
-    expect(await scan()).toMatchObject({ admitted: false, result: 'requires_reentry_confirmation' });
+    expect(await scan()).toMatchObject({ admitted: false, result: 'requires_reentry_confirmation', requiresStaffConfirmation: false, reason: 'Ticket has already been scanned and re-entry is disabled.' });
     await adminDb.doc('eventTickets/production-ticket').update({ status: 'paid', scanCount: 0, expiresAt: Timestamp.fromMillis(Date.now() - MINUTE_MS) });
     expect(await scan()).toMatchObject({ admitted: false, result: 'expired' });
   });

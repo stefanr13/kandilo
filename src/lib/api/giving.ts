@@ -1,6 +1,7 @@
 import { callFunction } from './client';
 
 export async function createGivingCheckoutSession(input: {
+  requestId?: string;
   churchId: string;
   amountCents: number;
   currency?: string;

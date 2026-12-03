@@ -1,3 +1,4 @@
+import { formatDonationTotals } from './donation-totals';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Calendar,
@@ -140,15 +141,15 @@ export default function MissionControlChurchesTab({
                   { icon: Users, value: church.memberCount, label: 'Members' },
                   {
                     icon: DollarSign,
-                    value: `$${church.donationTotal.toLocaleString()}`,
-                    label: 'Raised',
+                    value: formatDonationTotals([church]),
+                    label: 'Net raised',
                   },
                   { icon: Calendar, value: church.eventCount, label: 'Events' },
                   { icon: Newspaper, value: church.newsletterCount, label: 'Bulletins' },
                 ].map(({ icon: Icon, value, label }) => (
                   <div key={label} className="flex flex-col items-center py-3">
                     <Icon size={12} className="text-gray-500 mb-1" />
-                    <span className="text-sm font-black text-white">{value}</span>
+                    <span className="px-2 text-center text-sm font-black text-white break-words">{value}</span>
                     <span className="text-[8px] font-bold text-gray-600 uppercase tracking-wider">
                       {label}
                     </span>

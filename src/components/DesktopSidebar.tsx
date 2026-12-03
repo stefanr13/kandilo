@@ -6,7 +6,6 @@ import {
   Sparkles,
   ShieldCheck,
   Users,
-  MessageCircle,
   Cross,
   ChevronDown,
 } from 'lucide-react';
@@ -46,7 +45,6 @@ export default function DesktopSidebar({
     { id: 'home' as Screen, label: t.home, icon: Home },
     { id: 'events' as Screen, label: t.events, icon: Calendar },
     { id: 'saints' as Screen, label: t.saints, icon: Cross },
-    { id: 'community' as Screen, label: t.forum, icon: MessageCircle },
     { id: 'giving' as Screen, label: t.giving, icon: Heart },
   ];
 

@@ -20,6 +20,7 @@ const RETRYABLE_ANNUAL_DELIVERY_ERRORS = new Set([
   'resend_api_key_invalid_format',
   'tax_receipt_pdf_failed',
   'tax_receipt_pdf_retention_failed',
+  'tax_receipt_signing_setup_required',
   'tax_receipt_provider_rejected',
   'tax_receipt_preparation_failed',
   'tax_receipt_send_failed',
@@ -71,7 +72,8 @@ function summaryUnsupportedJurisdiction(summary: FirestoreTaxReceiptSummaryRecor
   }
   const jurisdiction = summary.jurisdiction.trim().toUpperCase();
   return Boolean(
-    (jurisdiction && jurisdiction !== 'US')
+    (jurisdiction && jurisdiction !== 'US' && jurisdiction !== 'CA')
+    || (jurisdiction === 'CA' && summary.includesPreviouslyReceipted)
     || summary.emailError === UNSUPPORTED_JURISDICTION_ERROR
   );
 }

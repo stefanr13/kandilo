@@ -122,6 +122,7 @@ export interface ChurchDoc extends ChurchEditableFields {
 }
 
 export interface ChurchSummary extends ChurchEditableFields {
+  receiptIssuanceState?: TaxReceiptIssuanceState;
   id: string;
   location: string;
   isVerified: boolean;
@@ -146,7 +147,10 @@ export interface SuperAdminChurchStats {
   priestCount: number;
   treasurerCount: number;
   adminCount: number;
+  /** Legacy aggregate; do not display without currency information. */
   donationTotal: number;
+  donationTotals?: Array<{ currency: string; amount: number }>;
+  unclassifiedDonationCount?: number;
   eventCount: number;
   newsletterCount: number;
   imageURL: string;
@@ -355,7 +359,7 @@ export function getTaxReceiptIssuanceState(
     return 'disabled';
   }
 
-  if (settings.jurisdiction !== 'US') {
+  if (settings.jurisdiction !== 'US' && settings.jurisdiction !== 'CA') {
     return 'unsupported_jurisdiction';
   }
 
@@ -371,6 +375,11 @@ export function getTaxReceiptIssuanceState(
     !settings.organizationName.trim()
     || !settings.organizationAddress.trim()
     || !settings.taxId.trim()
+    || (settings.jurisdiction === 'CA' && (
+      !/^[0-9]{9}RR[0-9]{4}$/.test(settings.taxId)
+      || !settings.receiptIssueLocation.trim() || !settings.authorizedSignerName.trim()
+      || !settings.secureElectronicSignatureConfigured || !settings.receiptCopiesRetentionConfirmed
+    ))
   ) {
     return 'missing_required_details';
   }
@@ -422,6 +431,9 @@ export function mapChurchSummary(
 
   return {
     id,
+    receiptIssuanceState: data.receiptIssuanceState === 'ready' || data.receiptIssuanceState === 'missing_required_details'
+      || data.receiptIssuanceState === 'unsupported_jurisdiction' || data.receiptIssuanceState === 'eligibility_unconfirmed'
+      ? data.receiptIssuanceState : 'disabled',
     name: typeof data.name === 'string' ? data.name : '',
     location: buildChurchLocation({ city, state, legacyLocation }),
     imageURL: typeof data.imageURL === 'string' ? data.imageURL : '',

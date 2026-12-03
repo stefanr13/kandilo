@@ -1,0 +1,45 @@
+.festival-page { container-type: inline-size; background: var(--event-bg); color: var(--event-ink); }
+.festival-page h1, .festival-page h2, .festival-page h3, .festival-page h4 { font-family: var(--event-heading); }
+.festival-page p, .festival-page h1, .festival-page h2, .festival-page h3, .festival-page h4 { overflow-wrap: anywhere; }
+.festival-hero { position: relative; isolation: isolate; overflow: hidden; background: var(--event-hero); color: var(--event-on-hero); }
+.festival-hero-photo, .festival-hero-shade { position: absolute; inset: 0; width: 100%; height: 100%; }
+.festival-hero-photo { object-fit: cover; }
+.festival-hero-shade { background: var(--event-hero); }
+.festival-hero-content { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 3rem; padding: 1.5rem; padding: clamp(1.5rem, 4cqw, 3rem); min-height: 560px; }
+.festival-hero--compact .festival-hero-content { min-height: 380px; }
+.festival-hero--tall .festival-hero-content { min-height: 720px; }
+.festival-hero-copy { width: 100%; max-width: 800px; padding-bottom: 1rem; }
+.festival-hero h1 { font-size: 2.7rem; font-size: clamp(2.7rem, 7cqw, 6rem); font-weight: 900; line-height: 1.02; letter-spacing: -0.04em; overflow-wrap: anywhere; }
+/* The copy backing retains readable contrast even over a bright/busy image at zero shade. */
+.festival-hero-copy-backdrop { background: var(--event-hero); border-radius: 8px; padding: 1.25rem; margin: -1.25rem; }
+.festival-hero:not(:has(.festival-hero-photo)) .festival-hero-copy-backdrop { background: none; }
+.festival-hero-badge, .festival-action-secondary { background: var(--event-hero); color: var(--event-on-hero); border-radius: min(var(--event-radius), 16px); }
+.festival-hero-badge, .festival-action, .festival-action-secondary { max-width: 100%; overflow-wrap: anywhere; }
+.festival-action, .festival-page .event-primary-button { background: var(--event-accent); color: var(--event-on-accent); border-radius: min(var(--event-radius), 16px); }
+.festival-action:hover, .festival-action-secondary:hover { filter: brightness(1.12); }
+.festival-page .event-primary-button:disabled { background: #e5e7eb; color: #6b7280; }
+.festival-page .event-selected { border-color: var(--event-accent); }
+.festival-main { max-width: 1280px; margin: auto; display: grid; gap: 2rem; padding: 2rem 1.25rem; align-items: start; }
+.festival-panel { border-radius: var(--event-radius); background: var(--event-surface); color: var(--event-on-surface); }
+.festival-page .event-ticket-panel { border-radius: var(--event-radius); background: var(--event-ticket); color: var(--event-on-ticket); }
+.festival-panel .event-muted { color: inherit; }
+.festival-page .event-accent { color: var(--event-on-surface); }
+.festival-panel .event-soft { background: var(--event-surface); background: color-mix(in srgb, var(--event-on-surface) 6%, var(--event-surface)); }
+.festival-panel .event-ink { color: var(--event-on-surface); }
+.festival-panel input, .festival-panel textarea, .festival-panel select { color: #111827; }
+.event-ticket-panel .event-ticket-muted { color: inherit; }
+.event-ticket-panel .event-ticket-notice { color: var(--event-on-ticket); font-weight: 600; }
+.event-ticket-panel .event-ticket-outline { background: transparent; color: inherit; border: 1px solid currentColor; }
+.festival-page[data-corners="square"] .festival-panel, .festival-page[data-corners="square"] .event-ticket-panel { border-radius: 4px; }
+.festival-preview { overflow: hidden; border: 1px solid #e5e7eb; border-radius: 16px; }
+.festival-preview .festival-page { min-height: 0; }
+.event-appearance-editor { container-type: inline-size; }
+@container (min-width: 600px) {
+  .event-appearance-layout { grid-template-columns: 250px minmax(0, 1fr); }
+  .event-appearance-preview { position: sticky; top: 1rem; }
+}
+@container (min-width: 800px) { .festival-main--columns { grid-template-columns: 1.15fr 0.85fr; padding: 2.5rem 2rem; } }
+@container (max-width: 500px) { .festival-hero-content { min-height: 500px; } .festival-hero--compact .festival-hero-content { min-height: 380px; } .festival-hero--tall .festival-hero-content { min-height: 620px; } }
+@media (prefers-reduced-motion: reduce) { .festival-page * { animation: none !important; transition: none !important; } }
+
+@container (min-width: 1000px) { .festival-main--stacked .festival-schedule-grid { grid-template-columns: 0.9fr 1.1fr; } }

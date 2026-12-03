@@ -99,7 +99,7 @@ export default function ChurchFormSheet({
   const stripeAccountCreationBlocker = stripeConnectAccountCreationBlocker(form, initial);
   const canCreateStripeAccount = !stripeAccountCreationBlocker;
   const taxReceiptAnnualPreparationAvailable =
-    form.taxReceiptsEnabled === 'true' && form.taxReceiptJurisdiction === 'US';
+    form.taxReceiptsEnabled === 'true' && ['US', 'CA'].includes(form.taxReceiptJurisdiction);
   const taxReceiptAnnualAutoEmailAvailable =
     taxReceiptAnnualPreparationAvailable && form.taxReceiptAnnualPreparationEnabled === 'true';
 
@@ -455,7 +455,7 @@ export default function ChurchFormSheet({
                 className={inputClassName}
                 value={form.taxReceiptTaxId}
                 onChange={updateField('taxReceiptTaxId')}
-                placeholder="12-3456789"
+                placeholder={form.taxReceiptJurisdiction === 'CA' ? '123456789RR0001' : '12-3456789'}
               />
             </div>
             <div>
@@ -521,7 +521,8 @@ export default function ChurchFormSheet({
               <textarea
                 className={inputClassName}
                 rows={2}
-                value={form.taxReceiptGoodsServicesStatement}
+                value={form.taxReceiptJurisdiction === 'CA' ? 'No advantage was provided in exchange for this gift. Advantage amount: CAD $0.00.' : form.taxReceiptGoodsServicesStatement}
+                readOnly={form.taxReceiptJurisdiction === 'CA'}
                 onChange={updateField('taxReceiptGoodsServicesStatement')}
                 placeholder="No goods or services were provided in exchange for this contribution other than intangible religious benefits."
               />
@@ -563,7 +564,7 @@ export default function ChurchFormSheet({
                     className="mt-0.5 h-4 w-4 rounded border-gray-300 text-[#800000] focus:ring-[#800000]/20"
                   />
                   <span>
-                    Secure electronic signature material is controlled by the authorized signer for a future encrypted and signed PDF receipt flow.
+                    The signing certificate is configured in Secret Manager and controlled by the parish-authorized signer. Only cash gifts with no advantage to the donor are eligible.
                   </span>
                 </label>
                 <label className="col-span-2 flex items-start gap-3 rounded-xl bg-gray-50 px-4 py-3 text-xs font-bold leading-relaxed text-gray-600">
@@ -585,7 +586,7 @@ export default function ChurchFormSheet({
               }`}
               >
                 {taxReceiptBlocker
-                  || `Canada/CRA receipt fields can be staged here while Enable Receipts remains Disabled. ${CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER}`}
+                  || CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER}
               </p>
             )}
             {taxReceiptBlocker && form.taxReceiptJurisdiction === 'US' && (
@@ -593,7 +594,7 @@ export default function ChurchFormSheet({
                 {taxReceiptBlocker}
               </p>
             )}
-            {form.taxReceiptsEnabled === 'true' && form.taxReceiptJurisdiction === 'US' && (
+            {form.taxReceiptsEnabled === 'true' && ['US', 'CA'].includes(form.taxReceiptJurisdiction) && (
               <label className="col-span-2 flex items-start gap-3 rounded-xl bg-amber-50 px-4 py-3 text-xs font-bold leading-relaxed text-amber-900">
                 <input
                   type="checkbox"
@@ -602,7 +603,9 @@ export default function ChurchFormSheet({
                   className="mt-0.5 h-4 w-4 rounded border-amber-300 text-[#800000] focus:ring-[#800000]/20"
                 />
                 <span>
-                  I confirm this parish is eligible to issue U.S. charitable contribution acknowledgments, the receipt organization details match official records, and the configured goods/services statement is accurate for these donations.
+                  {form.taxReceiptJurisdiction === 'CA'
+                    ? 'I confirm this is a CRA-registered charity, the legal name, address and registration number match CRA records, the signer is authorized by the parish, and these cash gifts provide no advantage to the donor.'
+                    : 'I confirm this parish is eligible to issue U.S. charitable contribution acknowledgments, the receipt organization details match official records, and the configured goods/services statement is accurate for these donations.'}
                 </span>
               </label>
             )}

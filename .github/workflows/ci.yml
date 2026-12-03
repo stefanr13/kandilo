@@ -44,6 +44,9 @@ jobs:
       - name: Install Functions dependencies
         run: npm --prefix functions ci
 
+      - name: High and critical dependency advisories
+        run: npm run check:dependencies
+
       - name: Stripe and tax receipt production readiness
         run: npm run check:stripe-production:ci
 
