@@ -88,6 +88,16 @@ describe('live Stripe webhook endpoint checker', () => {
     expect(failingLabels(checks)).toContain('Exactly one matching live Stripe webhook endpoint is enabled');
   });
 
+  it('rejects legacy endpoints without delayed-payment success delivery', () => {
+    const { checks } = evaluateStripeWebhookEndpoints([
+      validEndpoint({
+        enabled_events: requiredWebhookEvents.filter((event: string) => event !== 'checkout.session.async_payment_succeeded'),
+      }),
+    ]);
+
+    expect(failingLabels(checks)).toContain('Live Stripe webhook endpoint subscribes to required donation events');
+  });
+
   it('rejects wildcard events instead of the explicit donation events', () => {
     const wildcard = evaluateStripeWebhookEndpoints([
       validEndpoint({ enabled_events: ['*'] }),

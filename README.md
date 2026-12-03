@@ -31,6 +31,7 @@ Production defaults in-repo assume:
 - Local browser app against Firebase emulators: run the emulators, seed U.S. receipt privacy plus Canadian/CRA unavailable scenarios, including Canadian single and annual unavailable donor rows, with `npm run seed:receipt-emulator`, then `npm run dev:emulators`
 - Web QA baseline: `npm run test:qa`
 - Full local verification: `npm run check`
+- High/critical dependency advisory gate for web/tooling and Functions: `npm run check:dependencies` (requires npm registry access)
 - Read-only live Stripe account activation check: `STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-account-live`
 - Read-only live Resend sending-domain check: `RESEND_API_KEY=re_... npm run check:resend-live`
 - Read-only live Stripe webhook endpoint check: `STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-webhook-live`
@@ -40,13 +41,17 @@ Production defaults in-repo assume:
 
 See `docs/QA_WEB_FIREBASE.md` for the web frontend and Firebase-facing QA standard.
 
-CI validation is defined in `.github/workflows/ci.yml` and runs the static Stripe/tax receipt production-readiness gate, typecheck/unit, Firebase rules emulator, Cloud Functions emulator, and build gates on pull requests and pushes to `main`.
+CI validation is defined in `.github/workflows/ci.yml` and runs the high/critical dependency audit, static Stripe/tax receipt production-readiness gate, typecheck/unit, Firebase rules emulator, Cloud Functions emulator, and build gates on pull requests and pushes to `main`.
+
+Two scoped dependency overrides keep Firebase's Node Firestore transport and the deployment CLI's FTP proxy loader on patched releases: `@firebase/firestore` uses `@grpc/grpc-js` 1.14.5, and `get-uri` uses `basic-ftp` 6.2.1. Remove these overrides when the corresponding upstream dependency ranges include patched versions. The FTP update also rejects separate transfer hosts by default.
 
 To configure GitHub branch protection for `main`, run `npm run github:protect-main` with `GITHUB_TOKEN` and `GITHUB_REPOSITORY=owner/repo`. The required status check is `Web, Firebase, and Functions`.
 
 ## Production Deployment
 
 Firebase deployment and physical-device setup steps are documented in `FIREBASE_PRODUCTION_CHECKLIST.md`.
+
+The current expanded feature scope and release evidence are in [Feature completion](docs/FEATURE_COMPLETION.md). Ticket purchases, campaign donations, camera scanning, native Google sign-in, and signed Canadian cash receipts are implemented; live provider credentials and signed-device qualification remain environment setup.
 
 ## Native Apps
 
@@ -66,3 +71,5 @@ Native release notes:
 - Native HTTPS return files can derive the Apple Team ID from Xcode `DEVELOPMENT_TEAM` and the Android release SHA-256 from that same signing config with `npm run configure:native-links -- --apple-from-xcode-project --android-from-release-keystore`; use `--apple-team-id` and repeated `--android-sha256` values instead when the store identifiers are managed elsewhere
 
 Capacitor uses the built web app from `dist`, so run `npm run build` or `npm run cap:sync` before opening native projects.
+
+Canadian official cash receipts require per-parish authorized signing credentials; see [Canadian receipt operations](docs/CANADIAN_RECEIPTS.md) for the guarded setup command, runtime IAM, integrity controls, and smoke procedure. No production certificate or secret is included in the repository.

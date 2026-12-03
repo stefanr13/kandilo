@@ -7,7 +7,6 @@ import {
   PenLine,
   QrCode,
   ReceiptText,
-  Settings,
   Users,
 } from 'lucide-react';
 import type { Language } from '../../types';
@@ -85,14 +84,6 @@ export default function ManagementSidebar({
           </button>
         ))}
       </div>
-
-      <button
-        title="Settings"
-        aria-label="Settings"
-        className="w-14 xl:w-full h-14 rounded-2xl flex items-center justify-center xl:justify-start gap-3 px-0 xl:px-4 text-gray-300 hover:text-gray-900 hover:bg-gray-50 transition-all"
-      >
-        <Settings size={20} className="flex-shrink-0" />
-      </button>
     </div>
   );
 }

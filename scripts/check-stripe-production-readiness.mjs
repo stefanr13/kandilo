@@ -1406,6 +1406,7 @@ record(
     "const expectedStripeApiVersion = '2026-04-22.dahlia';",
     "const stripeWebhookEndpointListUrl = 'https://api.stripe.com/v1/webhook_endpoints';",
     "'checkout.session.completed'",
+    "'checkout.session.async_payment_succeeded'",
     "'checkout.session.expired'",
     "'checkout.session.async_payment_failed'",
     "'charge.refunded'",
@@ -1530,7 +1531,8 @@ record(
     'recentWebhookEventsQuery',
     'liveCompletedCheckoutEventsQuery',
     'readLiveCompletedCheckoutEventsWithFirestoreRest',
-    "value: { stringValue: 'checkout.session.completed' }",
+    "{ stringValue: 'checkout.session.completed' }",
+    "{ stringValue: 'checkout.session.async_payment_succeeded' }",
     "value: { stringValue: 'processed' }",
     'value: { booleanValue: true }',
     'taxReceiptEventsForReceiptQuery',
@@ -3321,6 +3323,7 @@ record(
   includesEvery(givingSource, [
     "stripe.webhooks.constructEvent(req.rawBody, sig, webhookSecret)",
     "case 'checkout.session.completed'",
+    "case 'checkout.session.async_payment_succeeded'",
     "case 'checkout.session.expired'",
     "case 'checkout.session.async_payment_failed'",
     "case 'charge.refunded'",
@@ -3441,7 +3444,7 @@ record(
     'PAYMENT_OPERATIONS_SMOKE_FRESHNESS_HOURS = 72',
     'timestampIsFresh',
     "collection('stripeWebhookEvents')",
-    ".where('type', '==', 'checkout.session.completed')",
+    ".where('type', 'in', ['checkout.session.completed', 'checkout.session.async_payment_succeeded'])",
     ".where('status', '==', 'processed')",
     ".where('livemode', '==', true)",
     ".where('status', 'in', ['validation_failed', 'missing_giving', 'unpaid_session'])",
@@ -3685,7 +3688,7 @@ record(
     'Complete one small live Checkout donation',
     'liveProcessedCheckoutCompletedCount > 0',
     'liveCheckoutSmokeFresh === true',
-    "latestLiveStatus === 'processed'",
+    "['processed', 'awaiting_payment'].includes(readiness.webhookActivity.latestLiveStatus)",
     'stripe_webhook_latest_live_not_processed',
     'stripe_webhook_live_issues',
     'paymentOperationsWebhookIssueCount(readiness) === 0',
@@ -4167,15 +4170,19 @@ record(
 );
 
 record(
-  /payment_method_types:\s*\[\s*'card'\s*\]/.test(checkoutCreationSource)
+  !/payment_method_types\s*:/.test(checkoutCreationSource)
   && checkoutCreationSource.includes("submit_type: 'donate'")
   && !checkoutCreationSource.includes('automatic_payment_methods')
   && clientsSource.includes('assertEmulatorCheckoutCreateContract')
-  && clientsSource.includes('expected card-only donation Checkout parameters')
-  && projectDetailsSource.includes('card-only Stripe Checkout Session')
-  && productionChecklistSource.includes('pinned to card Checkout'),
-  'Checkout creation pins hosted donations to immediate card payments for receipt readiness',
-  'Do not allow Dashboard-enabled delayed payment methods until async success handling and delayed receipt states are implemented.'
+  && includesEvery(givingSource, [
+    "case 'checkout.session.async_payment_succeeded'",
+    "session.payment_status !== 'paid'",
+    "awaiting_payment",
+  ])
+  && projectDetailsSource.includes('Dashboard-enabled payment methods')
+  && productionChecklistSource.includes('Delayed payments remain pending'),
+  'Checkout uses Dashboard-enabled payment methods and receipts require confirmed payment settlement',
+  'Keep unpaid Checkout completions pending and handle asynchronous payment success before issuing receipts.'
 );
 
 record(
@@ -4185,7 +4192,7 @@ record(
     'receiptCounterDocId(churchId, year)',
     'contributions: annualContributionRecords',
     'eligibleAmountCents: partialAmounts?.netAmountCents ?? amountCents',
-    'renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails)',
+    'renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined)',
     'loadRetainedTaxReceiptPdfAttachment(receiptId, receipt)',
     'retainTaxReceiptPdfAttachment(receiptRef, receiptId, receipt',
     'TAX_RECEIPT_PDF_RETENTION_FAILED_CODE',
@@ -4522,7 +4529,7 @@ record(
 	  && taxReceiptBatchSourceTestSource.includes('function assertTaxReceiptPdfRenderableReceipt(')
 	  && taxReceiptBatchSourceTestSource.includes('Annual tax receipt contribution detail is missing.')
   && taxReceiptBatchSourceTestSource.includes('taxReceiptDeliveryDetails = taxReceiptPdfInputFromReceipt(receiptId, receipt);')
-  && taxReceiptBatchSourceTestSource.includes('renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails)')
+  && taxReceiptBatchSourceTestSource.includes('renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined)')
   && taxReceiptBatchSourceTestSource.includes("resendSource.indexOf('const coveredRefundDetails = await receiptCoveredGivingRefundDetails(existing);')")
   && taxReceiptBatchSourceTestSource.includes('await assertAnnualReceiptCurrentForEmailDelivery(receiptRef, receiptId, receipt, actorUid);')
   && taxReceiptBatchSourceTestSource.includes('secondEmailGuard).toBeGreaterThan(firstEmailGuard)')
@@ -5216,134 +5223,47 @@ record(
 
 record(
   includesEvery(givingSource, [
-    "settings.jurisdiction !== 'US'",
-    'TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE',
-    "taxReceiptStatus: isUnsupportedJurisdiction\n        ?",
-    'Canada/CRA receipt fields can be staged',
-    'read-only/non-editable PDF receipts that are protected from unauthorized access',
-    'electronically signed under authorized parish control',
-    'retained, and printable on request',
-    'function unsupportedOfficialReceiptDeliveryJurisdiction',
-    'unsupportedOfficialReceiptDeliveryJurisdiction(receipt)',
-    'TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE',
-    'receiptIssueLocation: settings.receiptIssueLocation',
-    'authorizedSignerName: settings.authorizedSignerName',
-  ])
-  && includesEvery(missionControlFormSource, [
-    "form.taxReceiptJurisdiction === 'CA'",
-    'taxReceiptDetailsBlocker',
-    'staged only while receipt issuing is disabled',
-    'protected from unauthorized access',
-    'taxReceiptIssueLocation',
-    'taxReceiptAuthorizedSignerName',
-    'taxReceiptSecureElectronicSignatureConfigured',
-  ])
-  && includesEvery(churchDomainSource, [
-    "settings.jurisdiction !== 'US'",
-    "return 'unsupported_jurisdiction'",
-    'receiptIssueLocation',
-    'secureElectronicSignatureConfigured',
-  ])
-  && taxReceiptIssuanceStateSource.indexOf("settings.jurisdiction !== 'US'") >= 0
-  && taxReceiptIssuanceStateSource.indexOf('!settings.enabled') >= 0
-  && taxReceiptIssuanceStateSource.indexOf("settings.jurisdiction !== 'US'")
-    < taxReceiptIssuanceStateSource.indexOf('!settings.enabled')
-  && includesEvery(givingScreenSource, [
-    'activeChurchTaxReceiptState',
-    'const receiptState = getTaxReceiptIssuanceState(church?.taxReceiptSettings);',
-    "const TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE = 'tax_receipt_unsupported_jurisdiction';",
-    'record.taxReceiptError === TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE',
-    'taxReceiptUnsupportedJurisdiction',
-    'const taxReceiptStatusLabel = (receipt: FirestoreTaxReceiptRecord): string => {',
-    'const receiptAction = donorTaxReceiptActionAvailability(',
-    'if (receiptAction.unsupportedJurisdiction) return extra.taxReceiptUnsupportedJurisdiction;',
-    'if (receiptAction.missingAssignedReceiptNumber) return extra.taxReceiptGenericIssue;',
-    'const annualUnavailableLabel =',
-    'const annualSendButtonLabel =',
-    'const annualProfileAwareSendButtonLabel =',
-    'title={annualProfileAwareSendButtonLabel}',
-    'aria-label={annualProfileAwareSendButtonLabel}',
-  ])
-  && includesEvery(managementViewHookSource, [
-    'taxReceiptIssuanceState',
-    'const receiptState = getTaxReceiptIssuanceState(church.taxReceiptSettings);',
-    'unsupportedJurisdictionSetupRequired',
-  ])
-  && includesEvery(managementReceiptsSource, [
-    'taxReceiptIssuanceState',
-    "taxReceiptIssuanceState === 'unsupported_jurisdiction'",
-    'unsupportedJurisdictionSetupRequired',
-    'unsupportedJurisdiction',
-  ])
-  && includesEvery(superAdminSource, [
-    'receiptIssueLocationConfigured',
-    'authorizedSignerConfigured',
-    'secureElectronicSignatureConfigured',
-    'receiptCopiesRetentionConfirmed',
-    'read-only/non-editable PDF receipts that are protected from unauthorized access',
-    'electronically signed under authorized parish control',
-    'retained, and printable on request',
+    'loadCanadianReceiptSigner(churchId, settings)',
+    "settings.jurisdiction === 'CA' && currency !== 'CAD'",
+    'receipt.pdfTemplateVersion !== TAX_RECEIPT_PDF_TEMPLATE_VERSION',
+    'unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(receipt)',
+    'signer ?? undefined',
   ])
   && includesEvery(taxReceiptPdfSource, [
-    'CRA RECEIPT STAGING DRAFT',
-    'NOT VALID FOR INCOME TAX PURPOSES',
-    'Charity registration number',
-    'Canada Revenue Agency',
-    'canada.ca/charities-giving',
-    'Authorized Signer',
-    'Advantage',
+    'OFFICIAL DONATION RECEIPT FOR INCOME TAX PURPOSES',
+    'encryptAndSignCanadianReceiptPdf',
+    'signer.binding.organizationTaxId !== input.taxId',
+    'Charity registration number', 'Canada Revenue Agency', 'canada.ca/charities-giving',
   ])
-  && includesEvery(emailTemplatesSource, [
-    'CRA receipt staging draft',
-    'not valid for income tax purposes',
-    'Charity Registration No.',
-    'Canada Revenue Agency',
-    'Authorized Signer',
-    'Advantage',
+  && includesEvery(readText('functions/src/shared/canadianReceiptPdf.ts') ?? '', [
+    "algorithm: 'AES-256'", 'ownerPassword = randomBytes(32)',
+    'parts.end !== bytes.length', 'cms.verify', 'verified.signerCertificate',
+    'permission.modify || permission.copy',
   ])
-  && churchFormSheetSource.includes('Canada/CRA receipt fields can be staged here')
-  && churchFormSheetSource.includes('taxReceiptDetailsBlocker(form)')
-  && givingSource.includes('function unsupportedChurchReceiptSetupJurisdiction')
-  && givingSource.includes('async function unsupportedOfficialReceiptDeliveryJurisdictionForReceipt')
-  && givingSource.includes('await unsupportedOfficialReceiptDeliveryJurisdictionForReceipt(receipt)')
-  && includesEvery(functionsCallablesTestSource, [
-    "jurisdiction: 'CA',\n              enabled: true,",
-    "message: expect.stringContaining('Canada/CRA tax receipts cannot be enabled')",
+  && includesEvery(readText('functions/src/shared/canadianReceiptSigning.ts') ?? '', [
+    'churchReceiptSigningSettings', 'config?.enabled !== true',
+    'config.churchId !== churchId', 'config.organizationName !== identity.organizationName',
+    'config.authorizedSignerName !== identity.authorizedSignerName',
+    'secretmanager.googleapis.com', 'CANADIAN_SIGNING_SETUP_CODE',
   ])
-  && functionsCallablesTestSource.includes('marks Canadian completed donations not configured during tax receipt follow-up')
-  && functionsCallablesTestSource.includes('blocks legacy Canada/CRA stored receipt email and PDF delivery paths')
-  && functionsCallablesTestSource.includes('blocks stored receipt delivery when the current church receipt setup is Canada/CRA unsupported')
-  && functionsCallablesTestSource.includes("emailError: 'tax_receipt_unsupported_jurisdiction'")
-  && functionsCallablesTestSource.includes("taxReceiptError: 'tax_receipt_unsupported_jurisdiction'")
-  && managementReceiptsTestSource.includes('surfaces the Canada/CRA blocker instead of generic not-enabled receipt copy')
-  && givingScreenTestSource.includes('surfaces Canadian receipt unsupported state instead of generic not-enabled copy')
-  && givingScreenTestSource.includes('const taxReceiptStatusLabelSource = source.slice')
-  && givingScreenTestSource.includes('if (receiptAction.unsupportedJurisdiction) return extra.taxReceiptUnsupportedJurisdiction;')
-  && givingScreenTestSource.includes('uses each donor receipt row church setup instead of the active parish setup')
-  && givingScreenTestSource.includes("record.taxReceiptError === TAX_RECEIPT_UNSUPPORTED_JURISDICTION_CODE")
-  && givingScreenTestSource.includes('title={annualProfileAwareSendButtonLabel}')
-  && productionChecklistSource.includes('Canada/CRA staging fields now include issue location')
-  && productionChecklistSource.includes('Canadian parishes must show Canada/CRA-specific unavailable copy')
-  && productionChecklistSource.includes("taxReceiptError='tax_receipt_unsupported_jurisdiction'")
-  && productionChecklistSource.includes('Mission Control should make the Canada/CRA enablement blocker explicit')
-  && productionChecklistSource.includes('protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request')
-  && productionChecklistSource.includes('legacy or manually inserted non-U.S. stored receipt documents must still fail closed')
-  && productionChecklistSource.includes('direct stored-receipt email/PDF retries fail closed before retained/generated PDF work')
-  && projectDetailsSource.includes('Canada/CRA receipt setup can now stage')
-  && projectDetailsSource.includes('Canada/CRA-specific unavailable copy in donor/church receipt portals')
-  && projectDetailsSource.includes("taxReceiptError='tax_receipt_unsupported_jurisdiction'")
-  && projectDetailsSource.includes('protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request')
-  && projectDetailsSource.includes('stored-receipt resend time, and donor PDF download time')
-  && projectDetailsSource.includes("church's current unsupported-jurisdiction setup before retained/generated PDF work")
-  && projectDetailsSource.includes('Legacy or manually inserted non-U.S. full receipt records are blocked again at email/PDF delivery time')
-  && emailStandardSource.includes('CRA staging fields now exist')
-  && emailStandardSource.includes('protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request')
-  && emailStandardSource.includes('Donor and church receipt portals must show a Canada/CRA-specific unavailable state')
-  && emailStandardSource.includes('generic stored-receipt email/download paths must fail closed for legacy or manually inserted non-U.S. receipt records')
-  && emailStandardSource.includes("church's current receipt setup is an unsupported jurisdiction")
-  && qaWebFirebaseSource.includes('direct stored-receipt email/PDF callable retries before retained/generated PDF work')
-  && qaWebFirebaseSource.includes('CRA-specific PDF/email rendering coverage'),
-  'Canada/CRA tax receipt issuance remains blocked while CRA-required fields, signer metadata, and future PDF/email rendering are scaffolded'
+  && includesEvery(taxReceiptRetentionSource, [
+    'verifyCanadianReceiptPdf', 'pdfSigningCertificateSha256',
+    'preconditionOpts: { ifGenerationMatch: 0 }',
+  ])
+  && includesEvery(superAdminSource, ['await loadCanadianReceiptSigner(churchId, receiptSettings)', 'Create the parish with Canadian receipts disabled'])
+  && includesEvery(readText('scripts/configure-canada-receipt-signing.mjs') ?? '', [
+    'confirmProject !== expectedProject', 'signingSecretName',
+    'certificate.issuer === certificate.subject', 'northamerica-northeast2',
+    'current.updateTime?.isEqual(church.updateTime)',
+  ])
+  && includesEvery(readText('src/lib/canadian-receipt-signing.test.ts') ?? '', [
+    'verifyCanadianReceiptPdf', 'getPermissions', 'unsigned change', 'Another Signer',
+  ])
+  && includesEvery(readText('docs/CANADIAN_RECEIPTS.md') ?? '', [
+    'no advantage', 'externally issued', 'exact numeric secret version',
+    'Legacy Canadian staging records remain blocked',
+  ]),
+  'Canadian cash receipts require authorized private signing credentials, encrypted fully signed PDFs, immutable retention, and fail-closed legacy delivery'
 );
 
 record(
@@ -5800,7 +5720,7 @@ console.log('- Or run npm run configure:native-links -- --apple-from-xcode-proje
 console.log(`- Activate the Stripe account and complete corporate/bank/tax details in the Stripe Dashboard.`);
 console.log('- Run STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-account-live to verify live Stripe account charge/payout/business-detail readiness without storing the key in repo env files.');
 console.log(`- Run npm run configure:stripe-webhook to print the exact live Stripe webhook setup plan, then create a live endpoint at ${stripeWebhookUrl} with API version ${expectedStripeApiVersion}.`);
-console.log('- Subscribe that endpoint only to checkout.session.completed, checkout.session.expired, checkout.session.async_payment_failed, and charge.refunded.');
+console.log('- Subscribe that endpoint only to checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.expired, checkout.session.async_payment_failed, and charge.refunded.');
 console.log('- Run STRIPE_SECRET_KEY=sk_live_... npm run check:stripe-webhook-live to verify the live Stripe endpoint status/API version/exact event allowlist without storing the key in repo env files.');
 console.log('- Run npm run configure:receipt-secrets to set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and RESEND_API_KEY through the project-confirmed Firebase Secret Manager helper.');
 console.log('- Run RESEND_API_KEY=re_... npm run check:resend-live to verify the live Resend key can see exactly one verified kandilo.org sending domain without storing the key in repo env files.');

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { isFunctionsEmulatorTestMode } from './emulatorTest';
+import { verifyCanadianReceiptPdf } from './canadianReceiptPdf';
 import {
   PUBLIC_TAX_RECEIPT_NUMBER_FALLBACK,
   type TaxReceiptPdfAttachment,
@@ -158,6 +159,14 @@ export async function loadRetainedTaxReceiptPdfAttachment(
     throw new TaxReceiptPdfRetentionError('Stored tax receipt PDF copy failed integrity verification.');
   }
 
+  if (receipt.jurisdiction === 'CA') {
+    try {
+      await verifyCanadianReceiptPdf(buffer, cleanText(receipt.pdfSigningCertificateSha256));
+    } catch {
+      throw new TaxReceiptPdfRetentionError('Stored Canadian receipt signature could not be verified.');
+    }
+  }
+
   return attachmentFromBuffer(receipt, buffer);
 }
 
@@ -202,9 +211,16 @@ export async function retainTaxReceiptPdfAttachment(
   receiptId: string,
   receipt: Record<string, unknown>,
   attachment: TaxReceiptPdfAttachment
-): Promise<RetainedTaxReceiptPdfMetadata> {
-  const buffer = pdfBufferFromAttachment(attachment);
-  const metadata: RetainedTaxReceiptPdfMetadata = {
+): Promise<RetainedTaxReceiptPdfMetadata & { attachment: TaxReceiptPdfAttachment }> {
+  let buffer = pdfBufferFromAttachment(attachment);
+  if (receipt.jurisdiction === 'CA') {
+    try {
+      await verifyCanadianReceiptPdf(buffer, attachment.signingCertificateSha256 ?? '');
+    } catch {
+      throw new TaxReceiptPdfRetentionError('Canadian receipt signature could not be verified before retention.');
+    }
+  }
+  let metadata: RetainedTaxReceiptPdfMetadata = {
     storagePath: retainedTaxReceiptPdfStoragePath(receiptId, receipt),
     sha256: taxReceiptPdfSha256(buffer),
     byteLength: buffer.byteLength,
@@ -217,7 +233,7 @@ export async function retainTaxReceiptPdfAttachment(
       && existingMetadata.sha256 === metadata.sha256
       && existingMetadata.byteLength === metadata.byteLength
     ) {
-      return existingMetadata;
+      return { ...existingMetadata, attachment };
     }
     throw new TaxReceiptPdfRetentionError('Tax receipt PDF retention metadata does not match the generated PDF.');
   }
@@ -229,6 +245,7 @@ export async function retainTaxReceiptPdfAttachment(
       await getStorage().bucket().file(metadata.storagePath).save(buffer, {
         resumable: false,
         validation: 'crc32c',
+        preconditionOpts: { ifGenerationMatch: 0 },
         metadata: {
           cacheControl: 'private, no-store, max-age=0',
           contentDisposition: taxReceiptPdfAttachmentContentDisposition(receipt),
@@ -238,23 +255,46 @@ export async function retainTaxReceiptPdfAttachment(
             churchId: storagePathPart(receipt.churchId, 'unknown-church'),
             receiptYear: receiptYearPart(receipt),
             pdfSha256: metadata.sha256,
+            ...(receipt.jurisdiction === 'CA' ? { pdfSigningCertificateSha256: attachment.signingCertificateSha256! } : {}),
             retentionPurpose: 'official_tax_receipt_copy',
           },
         },
       });
-    } catch {
-      throw new TaxReceiptPdfRetentionError('Tax receipt PDF copy could not be stored.');
+    } catch (error) {
+      if (Number((error as { code?: unknown })?.code) !== 412) {
+        throw new TaxReceiptPdfRetentionError('Tax receipt PDF copy could not be stored.');
+      }
+      // Concurrent first delivery: the immutable object is canonical. Deliver that exact copy.
+      try {
+        const file = getStorage().bucket().file(metadata.storagePath);
+        const [[stored], [object]] = await Promise.all([file.download(), file.getMetadata()]);
+        const custom = object.metadata ?? {};
+        const storedHash = taxReceiptPdfSha256(stored);
+        if (custom.receiptId !== receiptId || custom.churchId !== storagePathPart(receipt.churchId, 'unknown-church')
+          || custom.retentionPurpose !== 'official_tax_receipt_copy' || custom.pdfSha256 !== storedHash
+          || Number(object.size) !== stored.byteLength) throw new Error('Invalid retained copy');
+        if (receipt.jurisdiction === 'CA') {
+          if (custom.pdfSigningCertificateSha256 !== attachment.signingCertificateSha256) throw new Error('Signer changed during generation');
+          await verifyCanadianReceiptPdf(stored, attachment.signingCertificateSha256 ?? '');
+        }
+        buffer = stored;
+        metadata = { ...metadata, sha256: storedHash, byteLength: stored.byteLength };
+        attachment = { ...attachmentFromBuffer(receipt, stored), signingCertificateSha256: attachment.signingCertificateSha256 };
+      } catch {
+        throw new TaxReceiptPdfRetentionError('Existing tax receipt PDF copy could not be verified.');
+      }
     }
   }
 
   await receiptRef.update({
     pdfStoragePath: metadata.storagePath,
     pdfSha256: metadata.sha256,
+    ...(receipt.jurisdiction === 'CA' ? { pdfSigningCertificateSha256: attachment.signingCertificateSha256 } : {}),
     pdfByteLength: metadata.byteLength,
     pdfRetentionStatus: 'retained',
     pdfRetainedAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   });
 
-  return metadata;
+  return { ...metadata, attachment };
 }

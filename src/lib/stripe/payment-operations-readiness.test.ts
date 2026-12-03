@@ -283,6 +283,13 @@ describe('payment operations readiness launch steps', () => {
     );
   });
 
+  it('accepts a pending delayed payment only after an independent paid checkout smoke succeeded', () => {
+    const pending = readiness({ webhookActivity: { ...readiness().webhookActivity, latestLiveStatus: 'awaiting_payment' } });
+    expect(paymentOperationsLaunchSteps(pending).find((step) => step.id === 'live_checkout_smoke')?.ready).toBe(true);
+    pending.webhookActivity.liveProcessedCheckoutCompletedCount = 0;
+    expect(paymentOperationsLaunchSteps(pending).find((step) => step.id === 'live_checkout_smoke')?.ready).toBe(false);
+  });
+
   it('requires the direct live webhook issue lookup to be clean', () => {
     const liveIssue = readiness({
       webhookActivity: {

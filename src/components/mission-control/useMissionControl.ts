@@ -1,3 +1,4 @@
+import { formatDonationTotals } from './donation-totals';
 import { useCallback, useEffect, useState } from 'react';
 import {
   assignChurchMembershipAsSuperAdmin,
@@ -53,7 +54,7 @@ interface MissionControlState {
   assignResult: string;
   activeChurchCount: number;
   totalMembers: number;
-  totalDonations: number;
+  totalDonations: string;
   totalEvents: number;
   loadStats: () => Promise<void>;
   setSearchQuery: (value: string) => void;
@@ -132,7 +133,7 @@ export function useMissionControl(): MissionControlState {
   });
 
   const totalMembers = stats.reduce((sum, church) => sum + church.memberCount, 0);
-  const totalDonations = stats.reduce((sum, church) => sum + church.donationTotal, 0);
+  const totalDonations = formatDonationTotals(stats);
   const totalEvents = stats.reduce((sum, church) => sum + church.eventCount, 0);
   const activeChurchCount = stats.filter((church) => church.isActive).length;
 

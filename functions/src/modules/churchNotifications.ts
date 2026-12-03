@@ -718,7 +718,7 @@ export const saveEventPortalSetup = onCall({ ...replayProtectedCallableOptions, 
   const description = assertNonEmptyString(input.description, 5000, 'description');
   const venueName = assertNonEmptyString(input.venueName, 180, 'venueName');
   const venueAddress = assertNonEmptyString(input.venueAddress, 300, 'venueAddress');
-  const heroImageURL = optionalHttpsUrl(input.heroImageURL, 'heroImageURL');
+  const heroImageURL = input.heroImageURL === undefined ? undefined : optionalHttpsUrl(input.heroImageURL, 'heroImageURL');
   const startsAt = parseEventTimestamp(input.startsAt, 'startsAt');
   const endsAt = parseEventTimestamp(input.endsAt, 'endsAt');
   if (endsAt.toMillis() <= startsAt.toMillis()) {
@@ -816,7 +816,9 @@ export const saveEventPortalSetup = onCall({ ...replayProtectedCallableOptions, 
       endsAt,
       venueName,
       venueAddress,
-      heroImageURL,
+      heroImageURL: heroImageURL ?? existing?.heroImageURL ?? '',
+      ...(heroImageURL !== undefined && existingSnap.exists && heroImageURL !== existing?.heroImageURL
+        ? { appearanceRevision: (existing?.appearanceRevision ?? 0) + 1 } : {}),
       description,
       modules: eventModules({ ticketsEnabled, foodDrinkEnabled, campaignsEnabled }),
       focusEnabled,
@@ -833,7 +835,8 @@ export const saveEventPortalSetup = onCall({ ...replayProtectedCallableOptions, 
       updatedAt: now,
     };
 
-    tx.set(eventRef, portalRecord);
+    // Appearance/program editors save independently. Basic edits must preserve them.
+    tx.set(eventRef, portalRecord, { merge: true });
 
     if (focusEnabled) {
       for (const focusedDoc of focusedSnap?.docs ?? []) {
@@ -944,7 +947,8 @@ export const getEventDashboardMetrics = onCall({ ...appCheckCallableOptions, sec
     const ticketCurrency = dashboardCurrency(ticket, currency);
     const explicitTotalCents = dashboardCents(ticket, ['totalCents', 'amountCents', 'paidCents'], ['amount']);
     const unitPriceCents = dashboardCents(ticket, ['unitPriceCents', 'priceCents']);
-    const revenueCents = explicitTotalCents || unitPriceCents * quantity;
+    const hasExplicitTotal = ['totalCents', 'amountCents', 'paidCents', 'amount'].some((field) => typeof ticket[field] === 'number' && Number.isFinite(ticket[field]));
+    const revenueCents = hasExplicitTotal ? explicitTotalCents : unitPriceCents * quantity;
     const label = dashboardString(ticket, ['tierName', 'ticketTierName', 'name'], 'Entry ticket');
     ticketsSold += quantity;
     if (canAddToHeadlineTotal(ticketCurrency)) {
@@ -1221,7 +1225,7 @@ export const scanEventTicket = onCall({ ...replayProtectedCallableOptions, secre
     } else if (currentScanCount > 0 && !reEntryEnabled) {
       scanResult = 'requires_reentry_confirmation';
       admitted = false;
-      requiresStaffConfirmation = true;
+      requiresStaffConfirmation = false;
       reason = 'Ticket has already been scanned and re-entry is disabled.';
     } else if (currentScanCount > 0 && !confirmReEntry) {
       scanResult = 'requires_reentry_confirmation';

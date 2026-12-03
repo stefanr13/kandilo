@@ -3,6 +3,8 @@ import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { db } from '../shared/firebase';
 import { appCheckCallableOptions } from '../shared/security';
 import { callableDataRecord } from '../shared/validation';
+import { donationCurrencyForChurch } from './giving/helpers';
+import { normalizeEventAppearance } from '../shared/eventAppearance';
 
 // Public responses are explicit projections. Never return complete Admin SDK
 // documents: legacy rows may contain staff notes or delivery/customer metadata.
@@ -15,7 +17,7 @@ const SECTIONS = {
   scheduleItems: { collection: 'eventScheduleItems', flag: 'published', value: true, fields: ['eventId', 'title', 'description', 'startTime', 'endTime', 'stage', 'location', 'performerIds', 'imageURL', 'published'] },
   performers: { collection: 'eventPerformers', flag: 'published', value: true, fields: ['eventId', 'name', 'subtitle', 'description', 'imageURL', 'links', 'published'] },
   menuItems: { collection: 'eventMenuItems', flag: 'available', value: true, fields: ['eventId', 'category', 'name', 'description', 'priceCents', 'currency', 'available', 'soldOut', 'maxPerOrder', 'inventoryMode', 'quantityAvailable', 'sortOrder'] },
-  campaigns: { collection: 'eventCampaigns', flag: 'active', value: true, fields: ['eventId', 'title', 'description', 'suggestedAmountCents', 'active'] },
+  campaigns: { collection: 'eventCampaigns', flag: 'active', value: true, fields: ['eventId', 'title', 'description', 'suggestedAmountCents', 'currency', 'active'] },
   announcements: { collection: 'eventAnnouncements', flag: 'status', value: 'sent', fields: ['eventId', 'churchId', 'title', 'body', 'priority', 'channels', 'sentByName', 'sentAt', 'status'] },
 } as const;
 
@@ -55,9 +57,12 @@ export const getPublicEventContent = onCall(appCheckCallableOptions, async (requ
         .where(section.flag, '==', section.value);
       if (name === 'announcements') query = query.orderBy('sentAt', 'desc');
       const snapshot = await tx.get(query.limit(name === 'announcements' ? 10 : 500));
-      return [name, snapshot.docs.map((doc) => publicRecord(doc, section.fields))] as const;
+      return [name, snapshot.docs.map((doc) => ({
+        ...publicRecord(doc, section.fields),
+        ...(name === 'campaigns' ? { currency: donationCurrencyForChurch(church.data()!).toUpperCase() } : {}),
+      }))] as const;
     }));
-    return { portal: publicRecord(portal, PORTAL_FIELDS), ...Object.fromEntries(sections) };
+    return { portal: { ...publicRecord(portal, PORTAL_FIELDS), appearance: normalizeEventAppearance(data.appearance) }, ...Object.fromEntries(sections) };
   });
 });
 
@@ -82,5 +87,5 @@ export const getFeaturedEventPortals = onCall(appCheckCallableOptions, async (re
     const end = data.focusEndsAt ?? data.endsAt;
     return data.slug === doc.id && start instanceof Timestamp && end instanceof Timestamp
       && start.toMillis() <= now && end.toMillis() >= now;
-  }).map((doc) => publicRecord(doc, PORTAL_FIELDS)) };
+  }).map((doc) => ({ ...publicRecord(doc, PORTAL_FIELDS), appearance: normalizeEventAppearance(doc.data().appearance) })) };
 });

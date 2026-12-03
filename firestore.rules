@@ -109,6 +109,9 @@ service cloud.firestore {
         'checkoutSessionExpiresAt',
         'checkoutSessionUrl',
         'checkoutUrl',
+        'checkoutParameters',
+        'checkoutRequestFingerprint',
+        'checkoutRetryUntil',
         'paymentIntentId',
         'paymentStatus',
         'paymentMethodId',
@@ -124,6 +127,7 @@ service cloud.firestore {
         'pdfTemplateVersion',
         'pdfStoragePath',
         'pdfSha256',
+        'pdfSigningCertificateSha256',
         'pdfByteLength',
         'pdfRetainedAt',
         'pdfRetentionStatus',
@@ -137,6 +141,7 @@ service cloud.firestore {
         'refundedAmountCents',
         'correctionForGivingId',
         'correctionForReceiptId',
+        'replacesReceiptNumbers',
         'correctionSourceReason',
         'correctedAt',
         'correctedBy',
@@ -184,6 +189,9 @@ service cloud.firestore {
         'checkoutSessionExpiresAt',
         'checkoutSessionUrl',
         'checkoutUrl',
+        'checkoutParameters',
+        'checkoutRequestFingerprint',
+        'checkoutRetryUntil',
         'paymentIntentId',
         'paymentStatus',
         'paymentMethodId',
@@ -251,33 +259,29 @@ service cloud.firestore {
         && value.payments is bool;
     }
 
+    function validEventAppearance(a) {
+      return a == null || (a is map
+        && a.keys().hasOnly(['logoURL', 'logoAlt', 'accentColor', 'backgroundColor', 'surfaceColor', 'heroColor', 'ticketColor',
+          'imagePositionX', 'imagePositionY', 'imageOverlay', 'heroSize', 'textAlign', 'headingFont', 'cornerStyle', 'layout',
+          'eyebrow', 'ticketLabel', 'foodLabel', 'showSchedule', 'showVenue', 'sectionOrder'])
+        && validOptionalUrl(a.logoURL) && validString(a.logoAlt, 120)
+        && a.accentColor.matches('^#[0-9a-fA-F]{6}$') && a.backgroundColor.matches('^#[0-9a-fA-F]{6}$')
+        && a.surfaceColor.matches('^#[0-9a-fA-F]{6}$') && a.heroColor.matches('^#[0-9a-fA-F]{6}$')
+        && a.ticketColor.matches('^#[0-9a-fA-F]{6}$')
+        && a.imagePositionX is int && a.imagePositionX >= 0 && a.imagePositionX <= 100
+        && a.imagePositionY is int && a.imagePositionY >= 0 && a.imagePositionY <= 100
+        && a.imageOverlay is int && a.imageOverlay >= 0 && a.imageOverlay <= 100
+        && a.heroSize in ['compact', 'standard', 'tall'] && a.textAlign in ['left', 'center']
+        && a.headingFont in ['modern', 'classic'] && a.cornerStyle in ['soft', 'square'] && a.layout in ['columns', 'stacked']
+        && validOptionalString(a.eyebrow, 80) && validString(a.ticketLabel, 40) && validString(a.foodLabel, 40)
+        && a.showSchedule is bool && a.showVenue is bool
+        && a.sectionOrder is list && a.sectionOrder.size() == 5
+        && a.sectionOrder.hasAll(['tickets', 'schedule', 'foodDrink', 'campaigns', 'info']));
+    }
+
     function validPublicEventPortal(data, eventId) {
-      return data.keys().hasAll([
-          'organizationId',
-          'organizationType',
-          'churchId',
-          'title',
-          'slug',
-          'status',
-          'startsAt',
-          'endsAt',
-          'venueName',
-          'venueAddress',
-          'heroImageURL',
-          'description',
-          'modules',
-          'focusEnabled',
-          'focusStartsAt',
-          'focusEndsAt',
-          'ticketsEnabled',
-          'gateScanningEnabled',
-          'reEntryEnabled',
-          'foodDrinkEnabled',
-          'foodOrderingEnabled',
-          'campaignsEnabled',
-          'setupChecklist',
-        ])
-        && data.keys().hasOnly([
+      // Every required field is accessed below; a missing field fails closed.
+      return data.keys().hasOnly([
           'organizationId',
           'organizationType',
           'churchId',
@@ -303,6 +307,10 @@ service cloud.firestore {
           'setupChecklist',
           'createdAt',
           'updatedAt',
+          'programUpdatedAt',
+          'commerceUpdatedAt',
+          'appearance',
+          'appearanceRevision',
         ])
         && data.slug == eventId
         && validEventSlug(data.slug)
@@ -332,7 +340,11 @@ service cloud.firestore {
         && data.campaignsEnabled is bool
         && validEventSetupChecklist(data.setupChecklist)
         && validOptionalTimestamp(data.get('createdAt', null))
-        && validOptionalTimestamp(data.get('updatedAt', null));
+        && validOptionalTimestamp(data.get('updatedAt', null))
+        && validOptionalTimestamp(data.get('programUpdatedAt', null))
+        && validOptionalTimestamp(data.get('commerceUpdatedAt', null))
+        && validEventAppearance(data.get('appearance', null))
+        && data.get('appearanceRevision', 0) is int && data.get('appearanceRevision', 0) >= 0;
     }
 
     function validPublicEventTicketTier(data) {
@@ -534,10 +546,12 @@ service cloud.firestore {
           'active',
           'createdAt',
           'updatedAt',
+          'currency',
         ])
         && validString(data.eventId, 128)
         && validString(data.title, 180)
-        && validOptionalString(data.description, 1000)
+        && validOptionalString(data.description, 3000)
+        && (data.get('currency', null) == null || data.currency in ['CAD', 'USD'])
         && data.suggestedAmountCents is int
         && data.suggestedAmountCents >= 0
         && data.suggestedAmountCents <= 10000000
@@ -771,11 +785,11 @@ service cloud.firestore {
     }
 
     function eventPortalPublished(eventId) {
+      // Child records validate their own public field allowlists. Revalidating
+      // the entire parent presentation schema here exceeds the rules budget.
       return exists(/databases/$(database)/documents/eventPortals/$(eventId))
-        && validPublicEventPortal(
-          get(/databases/$(database)/documents/eventPortals/$(eventId)).data,
-          eventId
-        );
+        && get(/databases/$(database)/documents/eventPortals/$(eventId)).data.status == 'published'
+        && isActiveChurch(get(/databases/$(database)/documents/eventPortals/$(eventId)).data.churchId);
     }
 
     function eventPortalChurchId(eventId) {
@@ -1140,6 +1154,20 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /eventTicketPurchases/{purchaseId} {
+      // Owner projections are callable-only: checkout metadata and admission
+      // secrets must never leak via staff or public collection reads.
+      allow read, write: if false;
+    }
+
+    match /eventTicketInventory/{tierId} {
+      allow read, write: if false;
+    }
+
+    match /churchReceiptSigningSettings/{churchId} {
+      allow read, write: if false;
+    }
+
     match /eventTicketScans/{scanId} {
       allow read: if isVerifiedNonAnonymous() && isAdmin(eventPortalChurchId(resource.data.eventId));
       allow create, update, delete: if false;
@@ -1176,9 +1204,9 @@ service cloud.firestore {
     // ─── Invitations ──────────────────────────────────────────────────────────
 
     match /invitations/{invitationId} {
-      allow read: if isSuperAdmin() || (isSignedInNonAnonymous() && (
+      allow read: if isSuperAdmin() || (isVerifiedNonAnonymous() && (
         (request.auth.token.email == resource.data.inviteeEmail)
-        || (isVerifiedNonAnonymous() && isAdmin(resource.data.churchId))
+        || isAdmin(resource.data.churchId)
       ));
       // Invitation lifecycle is enforced exclusively via Cloud Functions.
       allow create, update, delete: if false;

@@ -1,3 +1,4 @@
+import { formatDonationTotals } from './donation-totals';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -172,17 +173,13 @@ export default function MissionControlAnalyticsTab({
                   />
                 </div>
 
-                <div className="flex items-center justify-between bg-gray-700/30 rounded-xl px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-700/30 rounded-xl px-4 py-3">
                   <div className="flex items-center gap-2">
                     <DollarSign size={14} className="text-emerald-400" />
                     <span className="text-xs font-black text-gray-300">Total Donations</span>
                   </div>
                   <span className="text-sm font-black text-emerald-400">
-                    $
-                    {church.donationTotal.toLocaleString('en-US', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                    {formatDonationTotals([church])}
                   </span>
                 </div>
 

@@ -98,10 +98,14 @@ describe('church domain mapping', () => {
       ...readySettings,
       enabled: false,
       jurisdiction: 'CA',
-    })).toBe('unsupported_jurisdiction');
+    })).toBe('disabled');
     expect(getTaxReceiptIssuanceState({ ...readySettings, jurisdiction: 'CA' })).toBe(
-      'unsupported_jurisdiction'
+      'missing_required_details'
     );
+    expect(getTaxReceiptIssuanceState({ ...readySettings, jurisdiction: 'CA', taxId: '123456789RR0001',
+      receiptIssueLocation: 'Edmonton, Alberta', authorizedSignerName: 'Parish Treasurer',
+      secureElectronicSignatureConfigured: true, receiptCopiesRetentionConfirmed: true,
+    })).toBe('ready');
     expect(getTaxReceiptIssuanceState({ ...readySettings, taxId: '   ' })).toBe(
       'missing_required_details'
     );

@@ -42,7 +42,8 @@ describe('tax receipt annual batch source scan', () => {
     expect(checkoutSource.indexOf('churchRequiresTaxReceiptProfileBeforeCheckout(church)'))
       .toBeLessThan(checkoutSource.indexOf('let stripe: ReturnType<typeof getStripe>;'));
     expect(checkoutSource.indexOf('requiredDonorTaxReceiptProfile(donorProfileSnap.data() ?? {})'))
-      .toBeLessThan(checkoutSource.indexOf("const givingRef = db.collection('giving').doc();"));
+      .toBeLessThan(checkoutSource.indexOf('await reserveGivingCheckout('));
+    expect(checkoutSource.indexOf('await reserveGivingCheckout(')).toBeGreaterThan(-1);
   });
 
   it('validates backend Stripe Checkout redirects by parsed HTTPS host', () => {
@@ -138,7 +139,7 @@ describe('tax receipt annual batch source scan', () => {
       .toBeLessThan(downloadSource.indexOf('loadRetainedTaxReceiptPdfAttachment(receiptId, receipt)'));
     expect(downloadSource.indexOf('taxReceiptDeliveryDetails = taxReceiptPdfInputFromReceipt(receiptId, receipt);'))
       .toBeLessThan(downloadSource.indexOf('loadRetainedTaxReceiptPdfAttachment(receiptId, receipt)'));
-    expect(downloadSource).toContain('renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails)');
+    expect(downloadSource).toContain('renderTaxReceiptPdfAttachment(taxReceiptDeliveryDetails, signer ?? undefined)');
     const downloadGuard = 'await assertSingleReceiptCurrentForPdfDownload(receipt);';
     const firstDownloadGuard = downloadSource.indexOf(downloadGuard);
     const secondDownloadGuard = downloadSource.indexOf(downloadGuard, firstDownloadGuard + downloadGuard.length);

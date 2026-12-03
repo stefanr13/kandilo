@@ -279,6 +279,7 @@ export default function AuthenticatedApp({
   if (selectedFocusEvent) {
     return (
       <EventPortalScreen
+        currentUser={user}
         slug={selectedFocusEvent.slug}
         showBackToChurch
         onBackToChurch={() => {

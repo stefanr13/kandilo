@@ -14,6 +14,22 @@ import { ChurchMembership, MembershipStatus, Role } from '../../types';
 
 const PUBLIC_DIRECTORY_LIMIT = 500;
 
+export type ParishMembershipState = 'active' | 'inactive' | 'missing';
+
+/** Includes inactive membership so a suspended member is not offered self-join. */
+export function subscribeToUserChurchMembershipState(
+  uid: string,
+  churchId: string,
+  callback: (state: ParishMembershipState) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  return onSnapshot(doc(db, 'users', uid, 'churchMemberships', churchId), (snapshot) => {
+    if (!snapshot.exists()) { callback('missing'); return; }
+    const data = snapshot.data();
+    callback(data.status === 'active' && data.churchActive !== false ? 'active' : 'inactive');
+  }, onError);
+}
+
 export function subscribeToUserMemberships(
   uid: string,
   callback: (memberships: ChurchMembership[]) => void,

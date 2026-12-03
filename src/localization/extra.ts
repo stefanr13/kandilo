@@ -920,7 +920,7 @@ const ENGLISH: ExtraCopy = {
       notConfigured: 'Not enabled',
       setupRequired: 'Tax receipt settings need to be enabled in Mission Control before receipts can be sent.',
       unsupportedJurisdiction: 'Canadian receipts unavailable',
-      unsupportedJurisdictionSetupRequired: 'Canadian/CRA official receipts are not available yet. Kandilo must add read-only, encrypted, electronically signed receipt delivery with protected records and retained printable copies before Canadian receipts can be sent.',
+      unsupportedJurisdictionSetupRequired: 'This receipt cannot be delivered as an official Canadian receipt. Legacy staging receipts remain unavailable. New Canadian cash receipts require complete CRA details and an authorized parish signing certificate configured in Mission Control.',
       issued: 'Issued',
       sent: 'Sent',
       voided: 'Voided',

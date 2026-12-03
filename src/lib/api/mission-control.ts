@@ -20,11 +20,19 @@ export async function fetchPaymentOperationsReadiness(): Promise<SuperAdminPayme
 }
 
 export async function fetchSuperAdminStats(): Promise<SuperAdminChurchStats[]> {
-  const result = await callFunction<Record<string, never>, { stats: SuperAdminChurchStats[] }>(
-    'getSuperAdminStats',
-    {}
-  );
-  return result.stats;
+  const stats = new Map<string, SuperAdminChurchStats>();
+  const visited = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const result = await callFunction<{ cursor?: string }, { stats: SuperAdminChurchStats[]; nextCursor?: string | null }>(
+      'getSuperAdminStats', cursor ? { cursor } : {}
+    );
+    result.stats.forEach((church) => stats.set(church.churchId, church));
+    cursor = result.nextCursor ?? undefined;
+    if (cursor && visited.has(cursor)) throw new Error('Church statistics pagination did not advance. Please retry.');
+    if (cursor) visited.add(cursor);
+  } while (cursor);
+  return [...stats.values()];
 }
 
 export async function fetchTaxReceiptAuditEvents(): Promise<SuperAdminTaxReceiptAuditEvent[]> {

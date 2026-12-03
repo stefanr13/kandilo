@@ -27,6 +27,7 @@ import {
   type EventTicketTier,
 } from '../eventPlatform/model';
 
+import { normalizeEventAppearance } from '../eventPlatform/appearance';
 const FEATURED_EVENT_CHURCH_QUERY_LIMIT = 10;
 
 function stringField(data: Record<string, unknown>, field: string, fallback = ''): string {
@@ -89,6 +90,8 @@ export function mapEventPortal(snapshot: { id: string; data: () => Record<string
     venueName: stringField(data, 'venueName'),
     venueAddress: stringField(data, 'venueAddress'),
     heroImageURL: stringField(data, 'heroImageURL'),
+    appearance: normalizeEventAppearance(data.appearance),
+    appearanceRevision: numberField(data, 'appearanceRevision'),
     description: stringField(data, 'description'),
     modules,
     focusEnabled: boolField(data, 'focusEnabled'),
@@ -243,6 +246,7 @@ export function mapEventCampaign(snapshot: { id: string; data: () => Record<stri
     title: stringField(data, 'title'),
     description: stringField(data, 'description'),
     suggestedAmountCents: numberField(data, 'suggestedAmountCents', 2500),
+    currency: stringField(data, 'currency') || undefined,
     active: boolField(data, 'active', true),
   };
 }
@@ -342,6 +346,15 @@ export function subscribeToEventScheduleItems(eventId: string, callback: (items:
 export function subscribeToEventPerformers(eventId: string, callback: (items: EventPerformer[]) => void): () => void {
   const q = query(collection(db, 'eventPerformers'), where('eventId', '==', eventId), where('published', '==', true));
   return onSnapshot(q, (snap) => callback(snap.docs.map(mapEventPerformer).sort((a, b) => a.name.localeCompare(b.name))));
+}
+
+export function subscribeToAdminEventProgram(eventId: string, onSchedule: (items: EventScheduleItem[]) => void,
+  onPerformers: (items: EventPerformer[]) => void, onError: (error: Error) => void): () => void {
+  const schedule = onSnapshot(query(collection(db, 'eventScheduleItems'), where('eventId', '==', eventId)),
+    (snapshot) => onSchedule(snapshot.docs.map(mapEventScheduleItem).sort((a, b) => a.startTime.getTime() - b.startTime.getTime())), onError);
+  const performers = onSnapshot(query(collection(db, 'eventPerformers'), where('eventId', '==', eventId)),
+    (snapshot) => onPerformers(snapshot.docs.map(mapEventPerformer).sort((a, b) => a.name.localeCompare(b.name))), onError);
+  return () => { schedule(); performers(); };
 }
 
 export function subscribeToEventMenuItems(eventId: string, callback: (items: EventMenuItem[]) => void): () => void {

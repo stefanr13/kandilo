@@ -354,12 +354,13 @@ describe('receipt action availability', () => {
     });
   });
 
-  it('blocks receipt-manager annual summary resends from mirrored summary jurisdiction', () => {
+  it('blocks receipt-manager annual summary resends for legacy Canadian draft errors', () => {
     expect(
       annualReceiptActionAvailability(
         annualSummary({
           status: 'sent',
           jurisdiction: 'CA',
+          emailError: 'tax_receipt_unsupported_jurisdiction',
         }),
         false,
         false,
@@ -374,6 +375,14 @@ describe('receipt action availability', () => {
       canSendAnnualReceipt: false,
       canSendCorrectedAnnualReceipt: false,
     });
+  });
+
+  it('allows Canadian official annual resends and certificate-configuration retries without duplicate gifts', () => {
+    for (const summary of [annualSummary({ jurisdiction: 'CA', currency: 'CAD', status: 'sent' }),
+      annualSummary({ jurisdiction: 'CA', currency: 'CAD', status: 'error', emailError: 'tax_receipt_signing_setup_required' })]) {
+      expect(annualReceiptActionAvailability(summary, false, false, false, true, true).canSendAnnualReceipt).toBe(true);
+    }
+    expect(annualReceiptActionAvailability(annualSummary({ jurisdiction: 'CA', includesPreviouslyReceipted: true }), false, false, false, true, true).canSendAnnualReceipt).toBe(false);
   });
 
   it('blocks receipt-manager legacy annual resends when church receipt jurisdiction is unsupported', () => {

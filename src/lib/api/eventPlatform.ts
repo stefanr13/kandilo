@@ -16,7 +16,7 @@ export interface SaveEventPortalSetupInput {
   description: string;
   venueName: string;
   venueAddress: string;
-  heroImageURL: string;
+  heroImageURL?: string;
   startsAt: string;
   endsAt: string;
   status: EventPortalStatus;

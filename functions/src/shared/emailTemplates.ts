@@ -42,8 +42,8 @@ const PANEL_BG = '#FFFFFF';
 const BORDER = '#ECE7DF';
 const CRA_NAME = 'Canada Revenue Agency';
 const CRA_WEBSITE = 'canada.ca/charities-giving';
-const CANADA_CRA_STAGING_DRAFT_NOTICE =
-  'CRA receipt staging draft - not valid for income tax purposes until Kandilo supports read-only, encrypted, electronically signed receipts.';
+const CANADA_CRA_SIGNED_RECEIPT_NOTICE =
+  'Your official donation receipt for income tax purposes is the encrypted, digitally signed PDF attached to this email. This email is a summary; keep the original PDF for your records.';
 
 function cleanText(value: string, fallback = ''): string {
   const normalized = value.replace(/\s+/g, ' ').trim();
@@ -425,18 +425,18 @@ export function renderTaxReceiptEmail(input: {
   return renderLayout({
     subject: cleanSubject(
       isCanadaReceipt
-        ? `Canadian receipt staging draft from ${churchName}`
+        ? `Canadian donation receipt from ${churchName}`
         : `${receiptIsCorrected ? 'Corrected tax receipt' : 'Tax receipt'} from ${churchName}`
     ),
     preheader: isCanadaReceipt
-      ? `Canadian receipt staging draft for ${input.formattedAmount} from ${churchName}.`
+      ? `Canadian donation receipt for ${input.formattedAmount} from ${churchName}.`
       : `${input.formattedAmount} ${receiptIsCorrected ? 'corrected ' : ''}tax receipt from ${churchName}.`,
-    eyebrow: isCanadaReceipt ? 'CRA Staging Draft' : (receiptIsCorrected ? 'Corrected Tax Receipt' : 'Tax Receipt'),
+    eyebrow: isCanadaReceipt ? 'Canadian Donation Receipt' : (receiptIsCorrected ? 'Corrected Tax Receipt' : 'Tax Receipt'),
     title: isCanadaReceipt
-      ? 'Canadian receipt staging draft.'
+      ? 'Your Canadian donation receipt is ready.'
       : (receiptIsCorrected ? 'Your corrected tax receipt is ready.' : 'Your tax receipt is ready.'),
     subtitle: isCanadaReceipt
-      ? CANADA_CRA_STAGING_DRAFT_NOTICE
+      ? CANADA_CRA_SIGNED_RECEIPT_NOTICE
       : `${organizationName} issued a charitable contribution acknowledgment for your records.`,
     churchName,
     bodyHtml: `
@@ -471,7 +471,7 @@ export function renderTaxReceiptEmail(input: {
       isCanadaReceipt && input.receiptIssueLocation ? `Issued location: ${input.receiptIssueLocation}` : '',
       isCanadaReceipt && authorizedSigner ? `Authorized signer: ${authorizedSigner}` : '',
       goodsServicesStatement,
-      isCanadaReceipt ? CANADA_CRA_STAGING_DRAFT_NOTICE : '',
+      isCanadaReceipt ? CANADA_CRA_SIGNED_RECEIPT_NOTICE : '',
       input.annualSummaryNote ? cleanText(input.annualSummaryNote, '') : '',
     ].filter(Boolean),
   });

@@ -26,6 +26,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>kandilo</string>
+				<string>com.googleusercontent.apps.258584239657-0q8p0es4uc6rc2gjnl49r9h2ifkuf6il</string>
 			</array>
 		</dict>
 	</array>
@@ -33,6 +34,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Kandilo uses the camera to scan event tickets when you open the ticket scanner.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

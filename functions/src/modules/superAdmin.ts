@@ -1,3 +1,4 @@
+import { loadCanadianReceiptSigner } from '../shared/canadianReceiptSigning';
 import { AggregateField, FieldValue } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { logAuditEvent } from '../shared/audit';
@@ -65,7 +66,7 @@ const STRIPE_CONNECT_RETURN_STATE_PATTERN = /^[A-Za-z0-9_-]{32}$/;
 const DEFAULT_TAX_GOODS_SERVICES_STATEMENT =
   'No goods or services were provided in exchange for this contribution other than intangible religious benefits.';
 const CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER =
-  'Canada/CRA tax receipts cannot be enabled until Kandilo supports read-only/non-editable PDF receipts that are protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request.';
+  'Canadian receipts require complete CRA legal details, an authorized signing certificate, and receipt retention confirmation. Only cash gifts with no advantage to the donor are supported.';
 
 function assertStripeConnectReturnState(value: unknown): string {
   const returnState = assertNonEmptyString(value, 32, 'returnState');
@@ -445,9 +446,9 @@ function optionalTaxReceiptSettings(value: unknown): FirebaseFirestore.DocumentD
       record.autoIssue === undefined || record.autoIssue === null
         ? true
         : assertBoolean(record.autoIssue, 'taxReceiptSettings.autoIssue'),
-    annualPreparationEnabled: enabled && jurisdiction === 'US' && annualPreparationRequested,
+    annualPreparationEnabled: enabled && annualPreparationRequested,
     annualAutoEmailEnabled:
-      enabled && jurisdiction === 'US' && annualPreparationRequested && annualAutoEmailRequested,
+      enabled && annualPreparationRequested && annualAutoEmailRequested,
     receiptIssueLocation: optionalString(record.receiptIssueLocation, 120, 'taxReceiptSettings.receiptIssueLocation'),
     authorizedSignerName: optionalString(record.authorizedSignerName, 160, 'taxReceiptSettings.authorizedSignerName'),
     authorizedSignerTitle: optionalString(record.authorizedSignerTitle, 120, 'taxReceiptSettings.authorizedSignerTitle'),
@@ -467,6 +468,9 @@ function optionalTaxReceiptSettings(value: unknown): FirebaseFirestore.DocumentD
   if (settings.enabled && settings.jurisdiction === 'US' && !settings.goodsServicesStatement) {
     settings.goodsServicesStatement = DEFAULT_TAX_GOODS_SERVICES_STATEMENT;
   }
+  if (settings.jurisdiction === 'CA') {
+    settings.goodsServicesStatement = 'No advantage was provided in exchange for this gift. Advantage amount: CAD $0.00.';
+  }
 
   if (settings.enabled && (!settings.organizationName || !settings.organizationAddress || !settings.taxId)) {
     throw new HttpsError(
@@ -480,11 +484,12 @@ function optionalTaxReceiptSettings(value: unknown): FirebaseFirestore.DocumentD
       'Enabled U.S. tax receipts require confirmation that the parish is eligible to issue charitable contribution acknowledgments and that receipt details are accurate.'
     );
   }
-  if (settings.enabled && settings.jurisdiction === 'CA') {
-    throw new HttpsError(
-      'invalid-argument',
-      CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER
-    );
+  if (settings.enabled && settings.jurisdiction === 'CA' && (
+    !settings.eligibilityConfirmed || !/^[0-9]{9}RR[0-9]{4}$/.test(settings.taxId)
+    || !settings.receiptIssueLocation || !settings.authorizedSignerName
+    || !settings.secureElectronicSignatureConfigured || !settings.receiptCopiesRetentionConfirmed
+  )) {
+    throw new HttpsError('invalid-argument', CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER);
   }
 
   return settings;
@@ -606,6 +611,25 @@ async function getQuerySum(query: FirebaseFirestore.Query, field: string): Promi
   return Number.isFinite(value) ? value : 0;
 }
 
+// Checkout currently supports USD and CAD. Never infer a legacy gift's currency
+// from its parish; report other/missing currencies as excluded records.
+async function getDonationStats(query: FirebaseFirestore.Query) {
+  const [donationTotal, totalCount, ...groups] = await Promise.all([
+    getQuerySum(query, 'amount'), // Retained for older clients during rollout.
+    getQueryCount(query),
+    ...['USD', 'CAD'].map(async (currency) => {
+      const snap = await query.where('currency', 'in', [currency, currency.toLowerCase()])
+        .aggregate({ amount: AggregateField.sum('amount'), count: AggregateField.count() }).get();
+      return { currency, amount: snap.data().amount, count: snap.data().count };
+    }),
+  ]);
+  return {
+    donationTotal,
+    donationTotals: groups.filter((group) => group.count > 0).map(({ currency, amount }) => ({ currency, amount })),
+    unclassifiedDonationCount: Math.max(0, totalCount - groups.reduce((sum, group) => sum + group.count, 0)),
+  };
+}
+
 function millisFromTimestamp(value: unknown): number | null {
   if (
     typeof value === 'object'
@@ -646,6 +670,9 @@ const GIVING_PRIVATE_PAYMENT_FIELDS = [
   'checkoutSessionExpiresAt',
   'checkoutSessionUrl',
   'checkoutUrl',
+  'checkoutParameters',
+  'checkoutRequestFingerprint',
+  'checkoutRetryUntil',
   'paymentIntentId',
   'paymentStatus',
   'paymentMethodId',
@@ -704,6 +731,9 @@ const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'checkoutSessionExpiresAt',
   'checkoutSessionUrl',
   'checkoutUrl',
+  'checkoutParameters',
+  'checkoutRequestFingerprint',
+  'checkoutRetryUntil',
   'paymentIntentId',
   'paymentStatus',
   'paymentMethodId',
@@ -719,6 +749,7 @@ const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'pdfTemplateVersion',
   'pdfStoragePath',
   'pdfSha256',
+  'pdfSigningCertificateSha256',
   'pdfByteLength',
   'pdfRetainedAt',
   'pdfRetentionStatus',
@@ -732,6 +763,7 @@ const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'refundedAmountCents',
   'correctionForGivingId',
   'correctionForReceiptId',
+  'replacesReceiptNumbers',
   'correctionSourceReason',
   'correctedAt',
   'correctedBy',
@@ -940,6 +972,7 @@ function expectedStripeWebhookUrl(): string {
 
 const REQUIRED_STRIPE_WEBHOOK_EVENTS = [
   'checkout.session.completed',
+  'checkout.session.async_payment_succeeded',
   'checkout.session.expired',
   'checkout.session.async_payment_failed',
   'charge.refunded',
@@ -1058,14 +1091,14 @@ async function stripeWebhookActivitySummary(nowMillis: number): Promise<Record<s
       .get(),
     db
       .collection('stripeWebhookEvents')
-      .where('type', '==', 'checkout.session.completed')
+      .where('type', 'in', ['checkout.session.completed', 'checkout.session.async_payment_succeeded'])
       .where('status', '==', 'processed')
       .orderBy('processedAt', 'desc')
       .limit(50)
       .get(),
     db
       .collection('stripeWebhookEvents')
-      .where('type', '==', 'checkout.session.completed')
+      .where('type', 'in', ['checkout.session.completed', 'checkout.session.async_payment_succeeded'])
       .where('status', '==', 'processed')
       .where('livemode', '==', true)
       .orderBy('processedAt', 'desc')
@@ -1144,7 +1177,7 @@ async function taxReceiptEmailSmokeSummary(
       .get(),
     db
       .collection('stripeWebhookEvents')
-      .where('type', '==', 'checkout.session.completed')
+      .where('type', 'in', ['checkout.session.completed', 'checkout.session.async_payment_succeeded'])
       .where('status', '==', 'processed')
       .where('livemode', '==', true)
       .orderBy('processedAt', 'desc')
@@ -1792,7 +1825,7 @@ export const getPaymentOperationsReadiness = onCall(
       : processedCheckoutCompletedCount > 0 && checkoutSmokeFresh;
     const webhookSmokeReady =
       webhookCheckoutSmokeReady
-      && latestRelevantWebhookStatus === 'processed'
+      && ['processed', 'awaiting_payment'].includes(latestRelevantWebhookStatus)
       && blockingWebhookIssueCount === 0;
     if (processedCount === 0) warnings.push('stripe_webhook_smoke_missing');
     if (processedCheckoutCompletedCount === 0) warnings.push('stripe_webhook_checkout_smoke_missing');
@@ -1812,7 +1845,7 @@ export const getPaymentOperationsReadiness = onCall(
       requiresLiveWebhookSmoke
       && liveProcessedCount > 0
       && webhookActivity.latestLiveStatus
-      && webhookActivity.latestLiveStatus !== 'processed'
+      && !['processed', 'awaiting_payment'].includes(String(webhookActivity.latestLiveStatus))
     ) {
       warnings.push('stripe_webhook_latest_live_not_processed');
     }
@@ -1943,10 +1976,14 @@ export const getPaymentOperationsReadiness = onCall(
 
 export const getSuperAdminStats = onCall({ ...appCheckCallableOptions, secrets: [] }, async (request) => {
   assertSuperAdmin(request);
-
-  const churchesSnap = await db.collection('churches').limit(200).get();
+  const { cursor } = callableDataRecord(request.data);
+  if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 128 || cursor.includes('/'))) {
+    throw new HttpsError('invalid-argument', 'Church statistics cursor is invalid.');
+  }
+  const ordered = db.collection('churches').orderBy('__name__');
+  const churchesSnap = await (cursor ? ordered.startAfter(cursor) : ordered).limit(51).get();
   const stats = await Promise.all(
-    churchesSnap.docs.map(async (churchDoc) => {
+    churchesSnap.docs.slice(0, 50).map(async (churchDoc) => {
       const c = churchDoc.data();
       const churchId = churchDoc.id;
 
@@ -1958,14 +1995,14 @@ export const getSuperAdminStats = onCall({ ...appCheckCallableOptions, secrets: 
         .where('churchId', '==', churchId)
         .where('status', '==', 'completed');
 
-      const [memberCount, priestCount, treasurerCount, adminCount, eventCount, newsletterCount, donationTotal] = await Promise.all([
+      const [memberCount, priestCount, treasurerCount, adminCount, eventCount, newsletterCount, givingStats] = await Promise.all([
         getQueryCount(membersQuery),
         getQueryCount(membersQuery.where('role', '==', 'priest')),
         getQueryCount(membersQuery.where('role', '==', 'treasurer')),
         getQueryCount(membersQuery.where('role', '==', 'admin')),
         getQueryCount(eventsQuery),
         getQueryCount(newslettersQuery),
-        getQuerySum(completedGivingQuery, 'amount'),
+        getDonationStats(completedGivingQuery),
       ]);
 
       return {
@@ -1981,7 +2018,7 @@ export const getSuperAdminStats = onCall({ ...appCheckCallableOptions, secrets: 
         priestCount,
         treasurerCount,
         adminCount,
-        donationTotal,
+        ...givingStats,
         eventCount,
         newsletterCount,
         imageURL: c.imageURL ?? '',
@@ -1989,7 +2026,7 @@ export const getSuperAdminStats = onCall({ ...appCheckCallableOptions, secrets: 
     })
   );
 
-  return { stats };
+  return { stats, nextCursor: churchesSnap.size > 50 ? churchesSnap.docs[49].id : null };
 });
 
 export const getTaxReceiptAuditEvents = onCall({ ...appCheckCallableOptions, secrets: [] }, async (request) => {
@@ -2449,6 +2486,9 @@ export const createChurch = onCall({ ...replayProtectedCallableOptions, secrets:
   const imageURL = optionalString(data.imageURL, 2000, 'imageURL');
   const coverImageURL = optionalString(data.coverImageURL, 2000, 'coverImageURL');
   const taxReceiptSettings = optionalTaxReceiptSettings(data.taxReceiptSettings);
+  if (taxReceiptSettings.enabled && taxReceiptSettings.jurisdiction === 'CA') {
+    throw new HttpsError('failed-precondition', 'Create the parish with Canadian receipts disabled, authorize its signing certificate, then enable receipts.');
+  }
 
   if (website) assertHttpsUrl(website, 'website');
   if (imageURL) assertHttpsUrl(imageURL, 'imageURL');
@@ -2756,6 +2796,13 @@ export const updateChurchAsSuperAdmin = onCall({ ...replayProtectedCallableOptio
     ...safeUpdates,
   };
 
+  const receiptSettings = nextChurch.taxReceiptSettings as Record<string, unknown> | undefined;
+  if (receiptSettings?.enabled === true && receiptSettings.jurisdiction === 'CA') {
+    if (String(nextChurch.country).toUpperCase() !== 'CA') {
+      throw new HttpsError('invalid-argument', 'Canadian receipt issuance requires a Canadian parish.');
+    }
+    await loadCanadianReceiptSigner(churchId, receiptSettings);
+  }
   await churchRef.update(safeUpdates);
   await updateChurchMembershipFanout(
     churchId,

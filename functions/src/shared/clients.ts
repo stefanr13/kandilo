@@ -126,6 +126,14 @@ function assertEmulatorResendEmailContract(payload: unknown, options: unknown): 
   }
 }
 
+async function emulatorCheckoutSessionStore() {
+  // Callable emulators run in separate workers. Persist synthetic provider state
+  // in the emulator so cancellation/recovery behaves like a shared Stripe API.
+  if (!isFunctionsEmulatorTestMode()) throw new Error('Emulator checkout state is unavailable.');
+  const { db } = await import('./firebase');
+  return db.collection('_emulatorStripeCheckoutSessions');
+}
+
 function assertEmulatorCheckoutCreateContract(params: unknown, options: unknown): void {
   const session = typeof params === 'object' && params !== null && !Array.isArray(params)
     ? params as Record<string, unknown>
@@ -154,7 +162,20 @@ function assertEmulatorCheckoutCreateContract(params: unknown, options: unknown)
   const requestOptions = typeof options === 'object' && options !== null && !Array.isArray(options)
     ? options as Record<string, unknown>
     : {};
-  const paymentMethods = Array.isArray(session.payment_method_types) ? session.payment_method_types : [];
+  if (metadata.purchaseType === 'event_ticket') {
+    const lineItem = recordFromUnknown(Array.isArray(session.line_items) ? session.line_items[0] : undefined);
+    const price = recordFromUnknown(lineItem.price_data);
+    if (session.mode !== 'payment' || session.payment_method_types !== undefined
+      || !metadata.ticketPurchaseId || paymentIntentMetadata.ticketPurchaseId !== metadata.ticketPurchaseId
+      || requestOptions.idempotencyKey !== `ticket_checkout_${metadata.ticketPurchaseId}`
+      || lineItem.quantity !== Number(metadata.quantity)
+      || Number(price.unit_amount) * Number(lineItem.quantity) !== Number(metadata.amountCents)
+      || price.currency !== metadata.currency
+      || typeof session.integration_identifier !== 'string') {
+      throw new Error('Stripe Checkout emulator expected validated ticket purchase parameters.');
+    }
+    return;
+  }
   const givingId = typeof metadata.givingId === 'string' ? metadata.givingId : '';
   const lineItem = Array.isArray(session.line_items) && session.line_items.length === 1
     ? recordFromUnknown(session.line_items[0])
@@ -163,11 +184,11 @@ function assertEmulatorCheckoutCreateContract(params: unknown, options: unknown)
 
   if (
     session.mode !== 'payment'
-    || paymentMethods.length !== 1
-    || paymentMethods[0] !== 'card'
+    || session.payment_method_types !== undefined
+    || session.integration_identifier !== 'kandilo_donations_hqzmpvra'
     || session.submit_type !== 'donate'
   ) {
-    throw new Error('Stripe Checkout emulator expected card-only donation Checkout parameters.');
+    throw new Error('Stripe Checkout emulator expected dynamic payment methods and a donation integration identifier.');
   }
   if (
     !givingId
@@ -221,12 +242,54 @@ export function getStripe(): ReturnType<typeof StripeClass> {
               typeof paymentIntentData.transfer_data === 'object'
               && paymentIntentData.transfer_data !== null
               && !Array.isArray(paymentIntentData.transfer_data);
-            const id = hasConnectDestination ? 'cs_test_kandilo_connect_mock' : 'cs_test_kandilo_mock';
-            return {
-              id,
+            const metadata = recordFromUnknown(session.metadata);
+            const id = metadata.purchaseType === 'event_ticket'
+              ? `cs_test_ticket_${metadata.ticketPurchaseId}`
+              : hasConnectDestination ? 'cs_test_kandilo_connect_mock' : 'cs_test_kandilo_mock';
+            const result = {
+              ...session, id,
               url: `https://checkout.stripe.com/c/pay/${id}`,
-              expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
+              expires_at: session.expires_at ?? Math.floor(Date.now() / 1000) + 30 * 60,
+              created: Math.floor(Date.now() / 1000),
+              status: 'open', payment_status: 'unpaid',
+              amount_total: Number(metadata.amountCents), currency: metadata.currency,
             };
+            const sessions = await emulatorCheckoutSessionStore();
+            if (metadata.purchaseType !== 'event_ticket') {
+              await sessions.doc(id).set(result);
+              return result;
+            }
+            const { db } = await import('./firebase');
+            return db.runTransaction(async (tx) => {
+              const existing = await tx.get(sessions.doc(id));
+              if (existing.exists) return existing.data();
+              tx.create(sessions.doc(id), result);
+              return result;
+            });
+          },
+          retrieve: async (id: string) => {
+            const session = (await (await emulatorCheckoutSessionStore()).doc(id).get()).data();
+            if (!session) throw Object.assign(new Error('No such Checkout session.'), { code: 'resource_missing' });
+            if (session.status === 'open' && Number(session.expires_at) <= Date.now() / 1000) session.status = 'expired';
+            return session;
+          },
+          expire: async (id: string) => {
+            const sessions = await emulatorCheckoutSessionStore();
+            const { db } = await import('./firebase');
+            return db.runTransaction(async (tx) => {
+              const session = (await tx.get(sessions.doc(id))).data();
+              if (!session || session.status !== 'open') throw new Error('Checkout session cannot expire.');
+              tx.update(sessions.doc(id), { status: 'expired' });
+              return { ...session, status: 'expired' };
+            });
+          },
+          list: async (params: { created?: { gte?: number; lte?: number }; limit?: number; starting_after?: string }) => {
+            const snapshot = await (await emulatorCheckoutSessionStore()).get();
+            const rows = snapshot.docs.map((doc) => doc.data()).filter((session) =>
+              Number(session.created) >= (params.created?.gte ?? 0) && Number(session.created) <= (params.created?.lte ?? Infinity));
+            const offset = params.starting_after ? rows.findIndex((row) => row.id === params.starting_after) + 1 : 0;
+            const data = rows.slice(offset, offset + (params.limit ?? 10));
+            return { data, has_more: offset + data.length < rows.length };
           },
         },
       },
@@ -575,6 +638,7 @@ export function getStripe(): ReturnType<typeof StripeClass> {
             api_version: STRIPE_API_VERSION,
             enabled_events: [
               'checkout.session.completed',
+              'checkout.session.async_payment_succeeded',
               'checkout.session.expired',
               'checkout.session.async_payment_failed',
               'charge.refunded',

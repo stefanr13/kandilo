@@ -7,6 +7,8 @@ const REPLAY_PROTECTED_FUNCTIONS = new Set([
   'createChurch',
   'createChurchStripeConnectAccountAsSuperAdmin',
   'createStripeCheckoutSession',
+  'createEventTicketCheckout',
+  'cancelEventTicketCheckout',
   'createStripePaymentIntent',
   'createChurchStripeConnectOnboardingLink',
   'downloadTaxReceiptPdf',
@@ -23,6 +25,7 @@ const REPLAY_PROTECTED_FUNCTIONS = new Set([
   'sendCorrectedTaxReceipt',
   'sendEmailVerificationEmail',
   'saveEventPortalSetup',
+  'saveEventAppearance',
   'scanEventTicket',
   'sendPasswordResetEmail',
   'sendEventAnnouncement',
@@ -34,6 +37,12 @@ const REPLAY_PROTECTED_FUNCTIONS = new Set([
   'updateChurchAsSuperAdmin',
   'updateChurchPaymentSettingsAsSuperAdmin',
   'upsertEventMenuItem',
+  'upsertEventTicketTier',
+  'upsertEventCampaign',
+  'upsertEventPerformer',
+  'deleteEventPerformer',
+  'upsertEventScheduleItem',
+  'deleteEventScheduleItem',
 ]);
 
 export async function callFunction<Req, Res>(name: string, data: Req): Promise<Res> {

@@ -36,8 +36,9 @@ async function bindNativeListeners(): Promise<void> {
     await PushNotifications.addListener('registration', ({ value }) => {
       const uid = activeNativePushUid;
       if (!uid) return;
-      void saveToken(uid, value).then((saved) => nativeResult?.resolve(saved))
-        .catch((error) => nativeResult?.reject(error));
+      const result = nativeResult;
+      void saveToken(uid, value).then((saved) => result?.resolve(saved))
+        .catch((error) => result?.reject(error));
     });
     await PushNotifications.addListener('registrationError', ({ error }) => nativeResult?.reject(new Error(error)));
     await PushNotifications.addListener('pushNotificationActionPerformed', ({ notification }) => {
@@ -48,31 +49,34 @@ async function bindNativeListeners(): Promise<void> {
 }
 
 export async function requestNotificationPermission(uid: string, prompt = true): Promise<boolean> {
+  if (auth.currentUser?.uid !== uid) return false;
   if (Capacitor.isNativePlatform()) {
     const permissions = await PushNotifications.checkPermissions();
-    const result = permissions.receive === 'prompt' && prompt
+    const result = (permissions.receive === 'prompt' || permissions.receive === 'prompt-with-rationale') && prompt
       ? await PushNotifications.requestPermissions() : permissions;
-    if (result.receive !== 'granted') return false;
+    if (result.receive !== 'granted' || auth.currentUser?.uid !== uid) return false;
     activeNativePushUid = uid;
     await bindNativeListeners();
     if (Capacitor.getPlatform() === 'android') {
       await PushNotifications.createChannel({ id: 'general', name: 'Parish notifications', importance: 5, visibility: 1, sound: 'default' });
     }
+    if (auth.currentUser?.uid !== uid) return false;
     if (nativeRegistration) return nativeRegistration;
     nativeRegistration = new Promise<boolean>((resolve, reject) => {
-      const timer = setTimeout(() => { nativeResult = null; reject(new Error('Notification registration timed out. Please retry.')); }, 20_000);
-      nativeResult = {
-        resolve: (value) => { clearTimeout(timer); nativeResult = null; resolve(value); },
-        reject: (error) => { clearTimeout(timer); nativeResult = null; reject(error); },
+      const timer = setTimeout(() => result.reject(new Error('Notification registration timed out. Please retry.')), 20_000);
+      const result = {
+        resolve: (value: boolean) => { clearTimeout(timer); if (nativeResult === result) nativeResult = null; resolve(value); },
+        reject: (error: Error) => { clearTimeout(timer); if (nativeResult === result) nativeResult = null; reject(error); },
       };
-      void PushNotifications.register().catch((error) => nativeResult?.reject(error));
+      nativeResult = result;
+      void PushNotifications.register().catch((error) => result.reject(error));
     }).finally(() => { nativeRegistration = null; });
     return nativeRegistration;
   }
   if (!('Notification' in window)) return false;
   const permission = Notification.permission === 'default' && prompt
     ? await Notification.requestPermission() : Notification.permission;
-  if (permission !== 'granted') return false;
+  if (permission !== 'granted' || auth.currentUser?.uid !== uid) return false;
   const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
   const messaging = await getMessagingInstance();
   if (!vapidKey || !messaging) throw new Error('Notifications are not configured for this browser.');

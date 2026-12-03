@@ -47,6 +47,8 @@ describe('receipt delivery error formatting', () => {
     expect(receiptDeliveryErrorMessage('church_inactive', messages)).toBe('setup required');
     expect(receiptDeliveryErrorMessage('church_tax_receipts_not_enabled', messages)).toBe('setup required');
     expect(receiptDeliveryErrorMessage('tax_receipt_setup_required', messages)).toBe('setup required');
+    expect(receiptDeliveryErrorMessage('tax_receipt_signing_setup_required', messages)).toBe('setup required');
+    expect(receiptDeliveryErrorMessage('tax_receipt_canada_duplicate_receipts', messages)).toContain('Keep the individual receipts');
     expect(receiptDeliveryErrorMessage('tax_receipt_unsupported_jurisdiction', messages))
       .toBe('unsupported jurisdiction');
     expect(receiptDeliveryErrorMessage('receipt_audit_issue', messages)).toBe('receipt issue');

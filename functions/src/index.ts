@@ -1,4 +1,6 @@
 export { registerPushToken, unregisterPushToken } from './modules/pushTokens';
+export { upsertEventTicketTier, createEventTicketCheckout, getEventTicketPurchase, cancelEventTicketCheckout, cleanupExpiredEventTicketCheckouts } from './modules/eventTickets';
+export { upsertEventPerformer, deleteEventPerformer, upsertEventScheduleItem, deleteEventScheduleItem } from './modules/eventProgram';
 export { getPublicEventContent, getFeaturedEventPortals } from './modules/eventPublic';
 export {
   onEventCreated,
@@ -63,3 +65,6 @@ export {
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
 } from './modules/authEmails';
+
+export { upsertEventCampaign } from './modules/eventCampaigns';
+export { saveEventAppearance } from './modules/eventAppearance';

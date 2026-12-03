@@ -1,6 +1,6 @@
 import { onCall } from 'firebase-functions/v2/https';
 import { db } from '../shared/firebase';
-import { assertNonAnonymousUser, checkRateLimit } from '../shared/security';
+import { appCheckCallableOptions, assertNonAnonymousUser, checkRateLimit } from '../shared/security';
 
 const DISCOVER_CHURCH_LIMIT = 100;
 
@@ -22,7 +22,7 @@ function churchLocation(data: FirebaseFirestore.DocumentData): string {
   return city || state;
 }
 
-export const listActiveChurches = onCall({ invoker: 'public' }, async (request) => {
+export const listActiveChurches = onCall(appCheckCallableOptions, async (request) => {
   assertNonAnonymousUser(request, 'A non-anonymous account is required to browse churches.');
   await checkRateLimit(request.auth!.uid, 'listActiveChurches', 60, 60 * 1000);
 

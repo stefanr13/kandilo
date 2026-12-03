@@ -1,6 +1,8 @@
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
+import { Capacitor } from '@capacitor/core';
 import app from './app';
 import { FIREBASE_EMULATORS_ENABLED } from './emulators';
+import { nativeAppCheckProvider } from './native-app-check';
 
 const appCheckSiteKey = import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY;
 const appCheckDebugToken = import.meta.env.VITE_FIREBASE_APP_CHECK_DEBUG_TOKEN;
@@ -13,6 +15,12 @@ export function ensureAppCheckInitialized(): void {
   }
 
   if (FIREBASE_EMULATORS_ENABLED) {
+    return;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    initializeAppCheck(app, { provider: nativeAppCheckProvider(), isTokenAutoRefreshEnabled: true });
+    appCheckInitialized = true;
     return;
   }
 

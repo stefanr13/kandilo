@@ -1,3 +1,5 @@
+import EventCommerceEditor from './EventCommerceEditor';
+import EventAppearanceEditor from './EventAppearanceEditor';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
@@ -6,6 +8,7 @@ import {
   ClipboardList,
   DollarSign,
   Plus,
+  Palette,
   Loader2,
   QrCode,
   ReceiptText,
@@ -23,7 +26,6 @@ import {
   deleteEventMenuItem,
   getEventDashboardMetrics,
   saveEventPortalSetup,
-  scanEventTicket,
   sendEventAnnouncement,
   updateEventFoodOrderStatus,
   upsertEventMenuItem,
@@ -44,6 +46,8 @@ import {
   type EventSetupChecklist,
 } from '../../lib/eventPlatform/model';
 import { normalizePublicEventSlug } from '../../app/navigation';
+import EventTicketScanner from './EventTicketScanner';
+import EventProgramEditor from './EventProgramEditor';
 
 interface ManagementEventPlatformTabProps {
   churchId: string;
@@ -51,11 +55,12 @@ interface ManagementEventPlatformTabProps {
   isAdminOrPriest: boolean;
 }
 
-type WizardStep = 'dashboard' | 'basics' | 'tickets' | 'schedule' | 'announcements' | 'foodDrink' | 'campaigns' | 'staff' | 'publish';
+type WizardStep = 'dashboard' | 'basics' | 'appearance' | 'tickets' | 'schedule' | 'announcements' | 'foodDrink' | 'campaigns' | 'staff' | 'publish';
 
 const STEPS: Array<{ id: WizardStep; label: string; icon: typeof ClipboardList }> = [
   { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
   { id: 'basics', label: 'Basics', icon: ClipboardList },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'tickets', label: 'Tickets', icon: Ticket },
   { id: 'schedule', label: 'Schedule', icon: CalendarClock },
   { id: 'announcements', label: 'Announcements', icon: ShieldCheck },
@@ -163,6 +168,8 @@ export default function ManagementEventPlatformTab({
   const [loading, setLoading] = useState(true);
   const [selectedPortalId, setSelectedPortalId] = useState('');
   const [step, setStep] = useState<WizardStep>('basics');
+  const [appearanceDirty, setAppearanceDirty] = useState(false);
+  const leaveAppearance = () => !appearanceDirty || window.confirm('Discard your unsaved appearance changes?');
   const selectedPortal = selectedPortalId && selectedPortalId !== NEW_EVENT_SELECTION
     ? portals.find((portal) => portal.id === selectedPortalId) ?? null
     : null;
@@ -176,17 +183,6 @@ export default function ManagementEventPlatformTab({
   const [orderUpdatingId, setOrderUpdatingId] = useState('');
   const [dashboardMetrics, setDashboardMetrics] = useState<EventDashboardMetrics | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
-  const [scannerCode, setScannerCode] = useState('');
-  const [scannerDeviceId, setScannerDeviceId] = useState('');
-  const [scannerSubmitting, setScannerSubmitting] = useState(false);
-  const [scannerResult, setScannerResult] = useState<{
-    result: string;
-    admitted: boolean;
-    requiresStaffConfirmation: boolean;
-    reason: string;
-    ticketId: string;
-    scanCount: number;
-  } | null>(null);
   const [announcement, setAnnouncement] = useState({
     title: '',
     body: '',
@@ -216,9 +212,8 @@ export default function ManagementEventPlatformTab({
   useEffect(() => {
     setForm(portalToForm(selectedPortal));
     setMenuForm(EMPTY_MENU_FORM);
-    setScannerCode('');
-    setScannerResult(null);
-  }, [churchId, selectedPortal]);
+    // Event counters/program writes must not discard an administrator's draft.
+  }, [churchId, selectedPortal?.id]);
 
   useEffect(() => {
     if (!selectedPortal) {
@@ -361,7 +356,6 @@ export default function ManagementEventPlatformTab({
         endsAt: endsAt.toISOString(),
         venueName: form.venueName.trim(),
         venueAddress: form.venueAddress.trim(),
-        heroImageURL: form.heroImageURL.trim(),
         description: form.description.trim(),
         focusEnabled: form.focusEnabled,
         focusStartsAt: focusStartsAt ? focusStartsAt.toISOString() : null,
@@ -553,48 +547,6 @@ export default function ManagementEventPlatformTab({
     }
   };
 
-  const scanTicket = async (confirmReEntry = false) => {
-    if (!selectedPortal || scannerSubmitting) {
-      return;
-    }
-    const code = scannerCode.trim();
-    if (code.length < 6) {
-      setMessage('Enter a valid ticket QR or manual code.');
-      return;
-    }
-
-    setScannerSubmitting(true);
-    setMessage('');
-    try {
-      const result = await scanEventTicket({
-        eventId: selectedPortal.id,
-        code,
-        deviceId: scannerDeviceId.trim() || undefined,
-        confirmReEntry,
-      });
-      setScannerResult(result);
-      if (result.admitted) {
-        setScannerCode('');
-        setMessage(result.requiresStaffConfirmation ? 'Re-entry admitted and recorded.' : 'Ticket admitted and recorded.');
-      } else if (result.requiresStaffConfirmation) {
-        setMessage('Ticket has prior scan history. Confirm re-entry only after staff review.');
-      } else {
-        setMessage(result.reason || 'Ticket was not admitted.');
-      }
-      if (step === 'dashboard') {
-        void fetchDashboardMetrics(selectedPortal.id).then(setDashboardMetrics).catch((error) => {
-          console.error('Failed to refresh event dashboard metrics:', error);
-        });
-      }
-    } catch (error) {
-      console.error('Failed to scan event ticket:', error);
-      setScannerResult(null);
-      setMessage(error instanceof Error && error.message ? error.message : 'Unable to scan this ticket right now.');
-    } finally {
-      setScannerSubmitting(false);
-    }
-  };
-
   const refreshDashboard = async () => {
     if (!selectedPortal || dashboardLoading) {
       return;
@@ -625,10 +577,10 @@ export default function ManagementEventPlatformTab({
             <p className="text-[10px] font-black uppercase tracking-[0.24em] text-[#937022]">Kandilo Events</p>
             <h2 className="mt-2 text-3xl font-black tracking-tight text-gray-950">Event setup wizard.</h2>
             <p className="mt-2 max-w-2xl text-sm font-medium text-gray-400">
-              Build and publish the public event portal. Ticket checkout and wallet passes stay off until Stripe ticketing is configured.
+              Manage the public event page, tickets, program, and festival appearance.
             </p>
           </div>
-          <button
+          {step !== 'appearance' && <button
             type="button"
             onClick={() => void save(false)}
             disabled={saving}
@@ -636,17 +588,17 @@ export default function ManagementEventPlatformTab({
           >
             {saving ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
             Save draft
-          </button>
+          </button>}
         </div>
       </div>
 
-      <div className="grid gap-6 p-6 xl:grid-cols-[260px_1fr_320px] xl:p-8">
+      <div className={`grid gap-6 p-6 xl:p-8 ${step === 'appearance' ? '' : 'xl:grid-cols-[260px_1fr_320px]'}`}>
         <aside className="space-y-4">
-          <div className="rounded-2xl bg-white p-4">
+          <div className={`rounded-2xl bg-white p-4 ${step === 'appearance' ? 'max-w-sm' : ''}`}>
             <label className="text-[10px] font-black uppercase tracking-widest text-gray-400">Event</label>
             <select
               value={selectedPortalId || NEW_EVENT_SELECTION}
-              onChange={(event) => setSelectedPortalId(event.target.value)}
+              onChange={(event) => { if (leaveAppearance()) setSelectedPortalId(event.target.value); }}
               className="mt-2 w-full rounded-xl border-none bg-gray-50 px-3 py-3 text-xs font-bold text-gray-900"
             >
               {loading ? <option>Loading...</option> : null}
@@ -657,7 +609,7 @@ export default function ManagementEventPlatformTab({
             </select>
           </div>
 
-          <nav className="rounded-2xl bg-white p-2">
+          <nav className={`rounded-2xl bg-white p-2 ${step === 'appearance' ? 'flex flex-wrap gap-1' : ''}`}>
             {STEPS.map((entry) => {
               const Icon = entry.icon;
               const active = step === entry.id;
@@ -665,8 +617,8 @@ export default function ManagementEventPlatformTab({
                 <button
                   key={entry.id}
                   type="button"
-                  onClick={() => setStep(entry.id)}
-                  className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-xs font-black uppercase tracking-widest ${
+                  onClick={() => { if (entry.id === step || leaveAppearance()) setStep(entry.id); }}
+                  className={`flex ${step === 'appearance' ? '' : 'w-full'} items-center gap-3 rounded-xl px-3 py-3 text-left text-xs font-black uppercase tracking-widest ${
                     active ? 'bg-gray-950 text-white' : 'text-gray-400 hover:bg-gray-50 hover:text-gray-900'
                   }`}
                 >
@@ -878,7 +830,7 @@ export default function ManagementEventPlatformTab({
                 <input value={form.venueName} onChange={(event) => setForm({ ...form, venueName: event.target.value })} placeholder="Venue name" className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
                 <input value={form.venueAddress} onChange={(event) => setForm({ ...form, venueAddress: event.target.value })} placeholder="Venue address" className="rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
               </div>
-              <input value={form.heroImageURL} onChange={(event) => setForm({ ...form, heroImageURL: event.target.value })} placeholder="Hero image URL" className="w-full rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
+              <button type="button" onClick={() => setStep('appearance')} className="text-sm font-bold text-[#800000] underline">Add festival images and colors in Appearance</button>
               <textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="Public event description" rows={5} className="w-full rounded-2xl border-none bg-gray-50 px-4 py-4 text-sm font-bold" />
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.basics} onChange={(event) => updateChecklist('basics', event.target.checked)} />
@@ -887,13 +839,17 @@ export default function ManagementEventPlatformTab({
             </div>
           )}
 
+          {step === 'appearance' && (selectedPortal && isAdminOrPriest
+            ? <EventAppearanceEditor key={`${churchId}:${selectedPortal.id}`} portal={selectedPortal} onDirtyChange={setAppearanceDirty} />
+            : <p className="text-sm text-gray-500">Save the event basics as a draft first, then return here to customize its appearance.</p>)}
+
           {step === 'tickets' && (
             <div className="space-y-5">
               <h3 className="text-2xl font-black tracking-tight text-gray-950">Tickets and secure entry</h3>
               {[
-                ['ticketsEnabled', 'Show ticket information'],
+                ['ticketsEnabled', 'Enable ticket sales'],
                 ['gateScanningEnabled', 'Enable staff gate scanning'],
-                ['reEntryEnabled', 'Allow controlled re-entry after scanner launch'],
+                ['reEntryEnabled', 'Allow staff-confirmed re-entry'],
               ].map(([key, label]) => (
                 <label key={key} className="flex items-center justify-between rounded-2xl bg-gray-50 px-4 py-4 text-sm font-black text-gray-900">
                   {label}
@@ -901,8 +857,10 @@ export default function ManagementEventPlatformTab({
                 </label>
               ))}
               <p className="text-sm font-medium text-gray-400">
-                Gate scanning uses the secure backend scanner. Ticket checkout and wallet pass generation stay disabled until Stripe ticketing is configured.
+                Purchases reserve capacity during secure checkout. Admission codes are issued after payment is confirmed.
               </p>
+              {selectedPortal && <EventCommerceEditor key={`${selectedPortal.id}:tickets`} eventId={selectedPortal.id} churchId={churchId} kind="tickets" />}
+              {!selectedPortal && <p className="text-sm text-gray-500">Save the event draft before creating ticket tiers.</p>}
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.tickets} onChange={(event) => updateChecklist('tickets', event.target.checked)} />
                 Ticket tiers and scanner settings are complete
@@ -913,9 +871,8 @@ export default function ManagementEventPlatformTab({
           {step === 'schedule' && (
             <div className="space-y-5">
               <h3 className="text-2xl font-black tracking-tight text-gray-950">Dynamic schedule</h3>
-              <p className="text-sm font-medium leading-relaxed text-gray-500">
-                The public portal reads published event schedule and performer rows written by trusted backend tools. Keep this unchecked until those rows are present.
-              </p>
+              {selectedPortal ? <EventProgramEditor key={selectedPortal.id} portal={selectedPortal} />
+                : <p className="text-sm text-gray-500">Save the event draft before adding performers and schedule items.</p>}
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.schedule} onChange={(event) => updateChecklist('schedule', event.target.checked)} />
                 Schedule and performer details are complete
@@ -1176,6 +1133,8 @@ export default function ManagementEventPlatformTab({
                 Show event donation campaign cards
                 <input type="checkbox" checked={form.campaignsEnabled} onChange={(event) => setForm({ ...form, campaignsEnabled: event.target.checked })} />
               </label>
+              {selectedPortal && <EventCommerceEditor key={`${selectedPortal.id}:campaigns`} eventId={selectedPortal.id} churchId={churchId} kind="campaigns" />}
+              {!selectedPortal && <p className="text-sm text-gray-500">Save the event draft before creating campaigns.</p>}
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.campaigns} onChange={(event) => updateChecklist('campaigns', event.target.checked)} />
                 Campaign cards are complete
@@ -1190,63 +1149,8 @@ export default function ManagementEventPlatformTab({
                 Admins and priests for this church can manage event orders, announcements, dashboards, and scanner operations.
               </p>
               {selectedPortal && (
-                <div className="rounded-2xl bg-gray-50 p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h4 className="text-sm font-black uppercase tracking-widest text-gray-900">Ticket scanner</h4>
-                      <p className="mt-1 text-xs font-bold text-gray-400">Paste or scan the QR/manual ticket code at the gate.</p>
-                    </div>
-                    <ScanLine className="text-[#800000]" size={22} />
-                  </div>
-                  <div className="mt-4 grid gap-3 md:grid-cols-[1fr_180px]">
-                    <input
-                      value={scannerCode}
-                      onChange={(event) => {
-                        setScannerCode(event.target.value);
-                        setScannerResult(null);
-                      }}
-                      placeholder="Ticket QR or manual code"
-                      className="rounded-xl border-none bg-white px-3 py-3 text-xs font-bold"
-                    />
-                    <input
-                      value={scannerDeviceId}
-                      onChange={(event) => setScannerDeviceId(event.target.value)}
-                      placeholder="Gate/device"
-                      className="rounded-xl border-none bg-white px-3 py-3 text-xs font-bold"
-                    />
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void scanTicket(false)}
-                      disabled={scannerSubmitting || !selectedPortal.gateScanningEnabled || scannerCode.trim().length < 6}
-                      className="flex h-10 items-center gap-2 rounded-xl bg-gray-950 px-4 text-[10px] font-black uppercase tracking-widest text-white disabled:bg-gray-200 disabled:text-gray-400"
-                    >
-                      {scannerSubmitting ? <Loader2 size={14} className="animate-spin" /> : <ScanLine size={14} />}
-                      Scan
-                    </button>
-                    {scannerResult?.requiresStaffConfirmation && !scannerResult.admitted && (
-                      <button
-                        type="button"
-                        onClick={() => void scanTicket(true)}
-                        disabled={scannerSubmitting || scannerCode.trim().length < 6}
-                        className="flex h-10 items-center gap-2 rounded-xl bg-[#800000] px-4 text-[10px] font-black uppercase tracking-widest text-white disabled:bg-gray-200 disabled:text-gray-400"
-                      >
-                        Confirm re-entry
-                      </button>
-                    )}
-                  </div>
-                  {!selectedPortal.gateScanningEnabled && (
-                    <p className="mt-3 text-xs font-black text-amber-700">Publish this event with gate scanning enabled before scanning tickets.</p>
-                  )}
-                  {scannerResult && (
-                    <div className={`mt-4 rounded-xl px-4 py-3 text-xs font-black ${
-                      scannerResult.admitted ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'
-                    }`}>
-                      {scannerResult.admitted ? 'Admitted' : 'Not admitted'} · {scannerResult.reason} · Scans: {scannerResult.scanCount}
-                    </div>
-                  )}
-                </div>
+                <EventTicketScanner key={selectedPortal.id} eventId={selectedPortal.id}
+                  enabled={isAdminOrPriest && selectedPortal.status === 'published' && selectedPortal.gateScanningEnabled} />
               )}
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.staff} onChange={(event) => updateChecklist('staff', event.target.checked)} />
@@ -1254,7 +1158,7 @@ export default function ManagementEventPlatformTab({
               </label>
               <label className="flex items-center gap-3 text-sm font-black text-gray-900">
                 <input type="checkbox" checked={form.setupChecklist.payments} onChange={(event) => updateChecklist('payments', event.target.checked)} />
-                Payment routing is ready for future paid modules
+                Payment routing is configured for this parish
               </label>
             </div>
           )}
@@ -1290,7 +1194,7 @@ export default function ManagementEventPlatformTab({
           {message && <p className="mt-6 text-xs font-black text-[#800000]">{message}</p>}
         </section>
 
-        <aside className="rounded-[28px] bg-gray-950 p-6 text-white">
+        {step !== 'appearance' && <aside className="rounded-[28px] bg-gray-950 p-6 text-white">
           <p className="text-[10px] font-black uppercase tracking-[0.24em] text-[#f2c66d]">Readiness</p>
           <p className="mt-2 text-4xl font-black tracking-tight">{checklistCompleteCount(form.setupChecklist)}/7</p>
           <p className="mt-2 text-sm font-medium text-white/50">Required setup areas completed.</p>
@@ -1302,7 +1206,7 @@ export default function ManagementEventPlatformTab({
               </div>
             ))}
           </div>
-        </aside>
+        </aside>}
       </div>
     </div>
   );

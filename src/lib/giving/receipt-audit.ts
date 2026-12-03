@@ -29,6 +29,8 @@ const receiptAuditIssueLabels: Record<string, string> = {
   tax_receipt_provider_rejected: 'Email provider rejected receipt',
   tax_receipt_send_failed: 'Receipt email failed',
   tax_receipt_setup_required: 'Receipt setup required',
+  tax_receipt_signing_setup_required: 'Canadian signing certificate setup required',
+  tax_receipt_canada_duplicate_receipts: 'Canadian gifts already individually receipted',
   tax_receipt_single_giving_changed_review_required: 'Donation changed since receipt',
   tax_receipt_single_included_in_annual: 'Single receipt included in annual',
   tax_receipt_unsupported_jurisdiction: 'Jurisdiction unsupported',

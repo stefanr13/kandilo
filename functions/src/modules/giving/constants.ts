@@ -34,6 +34,9 @@ export const GIVING_PRIVATE_PAYMENT_FIELDS = [
   'checkoutSessionExpiresAt',
   'checkoutSessionUrl',
   'checkoutUrl',
+  'checkoutParameters',
+  'checkoutRequestFingerprint',
+  'checkoutRetryUntil',
   'paymentIntentId',
   'paymentStatus',
   'paymentMethodId',
@@ -92,6 +95,9 @@ export const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'checkoutSessionExpiresAt',
   'checkoutSessionUrl',
   'checkoutUrl',
+  'checkoutParameters',
+  'checkoutRequestFingerprint',
+  'checkoutRetryUntil',
   'paymentIntentId',
   'paymentStatus',
   'paymentMethodId',
@@ -107,6 +113,7 @@ export const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'pdfTemplateVersion',
   'pdfStoragePath',
   'pdfSha256',
+  'pdfSigningCertificateSha256',
   'pdfByteLength',
   'pdfRetainedAt',
   'pdfRetentionStatus',
@@ -120,6 +127,7 @@ export const TAX_RECEIPT_SUMMARY_PRIVATE_FIELDS = [
   'refundedAmountCents',
   'correctionForGivingId',
   'correctionForReceiptId',
+  'replacesReceiptNumbers',
   'correctionSourceReason',
   'correctedAt',
   'correctedBy',
@@ -155,7 +163,7 @@ export const TAX_RECEIPT_ISSUE_FAILED_CODE = 'tax_receipt_issue_failed';
 export const CHURCH_INACTIVE_CODE = 'church_inactive';
 export const CHURCH_TAX_RECEIPTS_NOT_ENABLED_CODE = 'church_tax_receipts_not_enabled';
 export const CANADA_CRA_ELECTRONIC_RECEIPT_BLOCKER =
-  'Tax receipts are currently implemented for U.S. cash donations only. Canada/CRA receipt fields can be staged, but issuance requires read-only/non-editable PDF receipts that are protected from unauthorized access, encrypted, electronically signed under authorized parish control, retained, and printable on request.';
+  'Canadian cash donation receipts require current CRA registration details, an authorized parish signing certificate, encrypted read-only PDFs, retained copies, and no advantage provided to the donor.';
 export const TAX_RECEIPT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 export const SAFE_ERROR_DETAIL_CODE_PATTERN = /^[a-z][a-z0-9_]{0,119}$/;
 export const ANNUAL_BULK_DONOR_LIMIT = 250;

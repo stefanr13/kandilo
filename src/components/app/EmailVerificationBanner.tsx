@@ -100,6 +100,10 @@ export default function EmailVerificationBanner({
         return;
       }
 
+      if (!result.emailSent) {
+        setMessage(t.emailVerificationSendFailed);
+        return;
+      }
       markEmailVerificationEmailSent(user.uid);
       setNow(Date.now());
       setMessage(

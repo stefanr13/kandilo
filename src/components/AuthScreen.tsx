@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { Language } from '../types';
 import { signIn, signUp, signInWithGoogle, signInAsGuest, resetPassword, getFirebaseAuthError } from '../lib/auth';
-import { isNativePlatform } from '../app/native';
 import { getExtraCopy } from '../localization/extra';
 
 interface AuthScreenProps {
@@ -293,7 +292,6 @@ export default function AuthScreen({
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [resetSent, setResetSent] = useState(false);
-  const nativePlatform = isNativePlatform();
 
   const t = TRANSLATIONS[selectedLanguage];
   const extra = getExtraCopy(selectedLanguage).auth;
@@ -322,6 +320,7 @@ export default function AuthScreen({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 
     setLoading(true);
     setAuthError('');
@@ -554,7 +553,7 @@ export default function AuthScreen({
                       placeholder={t.fullName}
                       value={formData.fullName}
                       onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                      className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 ${errors.fullName ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
+                      className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-base sm:text-sm font-bold text-gray-900 focus:ring-2 ${errors.fullName ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
                     />
                   </div>
                   {errors.fullName && (
@@ -573,7 +572,7 @@ export default function AuthScreen({
                     placeholder={t.emailAddress}
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 ${errors.email ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
+                    className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-base sm:text-sm font-bold text-gray-900 focus:ring-2 ${errors.email ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
                   />
                 </div>
                 {errors.email && (
@@ -592,7 +591,7 @@ export default function AuthScreen({
                       placeholder={t.password}
                       value={formData.password}
                       onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                      className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-sm font-bold text-gray-900 focus:ring-2 ${errors.password ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
+                      className={`w-full bg-gray-50 border-none rounded-2xl pl-12 pr-6 py-4 text-base sm:text-sm font-bold text-gray-900 focus:ring-2 ${errors.password ? 'focus:ring-red-500' : 'focus:ring-[#800000]/20'} transition-all`}
                     />
                   </div>
                   {errors.password && (
@@ -648,16 +647,6 @@ export default function AuthScreen({
                 <div className="h-px flex-1 bg-gray-100" />
               </div>
 
-              {nativePlatform ? (
-                <div className="rounded-2xl border border-amber-100 bg-amber-50 px-4 py-4">
-                  <p className="text-[10px] font-black uppercase tracking-widest text-amber-800">
-                    {extra.nativeSignInTitle}
-                  </p>
-                  <p className="mt-2 text-xs font-medium leading-relaxed text-amber-900">
-                    {extra.nativeSignInBody}
-                  </p>
-                </div>
-              ) : (
                 <div>
                   <button
                     onClick={handleGoogleLogin}
@@ -668,7 +657,6 @@ export default function AuthScreen({
                     <span className="text-[10px] font-black uppercase tracking-widest">{extra.google}</span>
                   </button>
                 </div>
-              )}
             </div>
           )}
 
